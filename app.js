@@ -2715,12 +2715,11 @@ function showToast(message, options = {}) {
     options.undo ? h('button', { type: 'button', class: 'undo', onclick: options.undo }, 'Undo') : null,
     h('button', { type: 'button', class: 'x', 'aria-label': 'Dismiss', onclick: hideToast }, icon('close', 18, 2.4)));
   toast.hidden = false;
-  // Plain messages ("Expense saved") close by themselves; an Undo gets a
-  // little longer. Errors, and a delete still waiting to be sent, stay until closed.
-  if (!options.isError && !options.onClose) {
-    const mine = state.toast;
-    mine.timer = setTimeout(() => { if (state.toast === mine) hideToast(); }, options.undo ? 6000 : 3000);
-  }
+  // Every message closes by itself: plain ones after 3 seconds; ones with
+  // Undo, and errors, after 6 so there's time to read or tap. (Closing a
+  // "deleted" message is what sends the delete.)
+  const mine = state.toast;
+  mine.timer = setTimeout(() => { if (state.toast === mine) hideToast(); }, options.undo || options.isError ? 6000 : 3000);
 }
 
 /** Closes the message (and runs its onClose, e.g. sends a waiting delete). */
