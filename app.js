@@ -1355,7 +1355,7 @@ function totalSize(text, big) {
  * category's share, then the expenses grouped by day. Also the loading,
  * empty, offline and demo states.
  */
-function renderHome() {
+function renderHome(options = {}) {
   const screen = $('screen-home');
   const v = state.view;
   const all = state.expenses;
@@ -1376,7 +1376,9 @@ function renderHome() {
       }, icon('checkAll', 22, 2.2)));
   } else if (v.searchOn) {
     const input = h('input', { id: 'search-input', type: 'search', inputmode: 'search', enterkeyhint: 'search', 'aria-label': 'Search expenses', placeholder: 'Search notes or categories', value: v.query });
-    input.addEventListener('input', () => { v.query = input.value; keepFocus('search'); renderHome(); });
+    // While typing, only the results redraw: rebuilding the box itself would
+    // move the cursor (some keyboards then type backwards) and break word suggestions.
+    input.addEventListener('input', () => { v.query = input.value; renderHome({ keepTop: true }); });
     input.dataset.key = 'search';
     top = h('div', { class: 'search-box' }, icon('search', 20, 2.2), input,
       h('button', { type: 'button', class: 'round-btn small', 'aria-label': 'Close search', onclick: () => { v.searchOn = false; v.query = ''; renderHome(); } }, icon('close', 16, 2.6)));
@@ -1447,7 +1449,14 @@ function renderHome() {
       h('ul', { class: 'rows' }, g.items.map((e) => h('li', null, expenseRow(e, g.withDay))))))];
   }
 
-  setChildren(screen, head, demoBanner(), offlineBanner(), legacyBanner(), totalBlock, shareBlock, body);
+  const rest = [demoBanner(), offlineBanner(), legacyBanner(), totalBlock, shareBlock, body];
+  const liveTop = options.keepTop && screen.querySelector('.home-top');
+  if (liveTop) {
+    while (liveTop.nextSibling) liveTop.nextSibling.remove();
+    liveTop.after(...rest.flat(Infinity).filter((c) => c !== null && c !== undefined && c !== false));
+  } else {
+    setChildren(screen, head, rest);
+  }
   restoreFocus(screen);
 }
 
