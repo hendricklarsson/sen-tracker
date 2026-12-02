@@ -256,12 +256,12 @@ function flowerSvg() {
 
 /**
  * The logo. kind: 'word' (flower tile + "sen"), 'big' (larger, Sign In),
- * 'mark' (the tile only) or 'mark-small' (a smaller tile, New Expense).
+ * or 'mark' (the tile only).
  */
 function logo(kind = 'word') {
   const mark = h('span', { class: 'logo-mark' }, flowerSvg());
-  if (kind === 'mark' || kind === 'mark-small') {
-    return h('span', { class: 'logo' + (kind === 'mark-small' ? ' small' : ''), role: 'img', 'aria-label': 'Sen Tracker' }, mark);
+  if (kind === 'mark') {
+    return h('span', { class: 'logo', role: 'img', 'aria-label': 'Sen Tracker' }, mark);
   }
   return h('span', { class: 'logo' + (kind === 'big' ? ' big' : ''), role: 'img', 'aria-label': 'Sen Tracker' }, mark, h('span', { class: 'logo-word', 'aria-hidden': 'true' }, 'sen'));
 }
