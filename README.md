@@ -3,6 +3,8 @@
 A free, installable spending tracker (in RM). Sign in with Google, log your spending,
 and see it by day, month and year. Running cost: RM0.
 
+**Live:** https://sen.strahl.workers.dev (hosted on Cloudflare Workers; every push to `main` deploys).
+
 **Encrypted on your phone.** Each entry's amount, category, date, time and note,
 and every receipt photo, are encrypted in the browser (Web Crypto: AES-GCM, with
 the key locked by a passphrase via PBKDF2, plus a recovery code) before they are
@@ -26,6 +28,7 @@ ever stores the scrambled result, so the developer can't read anyone's entries.
 | `config.js` | Your Client ID and Script URL. The only file you edit |
 | `manifest.json` | Tells phones the app's name, icon and colours, so it can be installed |
 | `sw.js` | The service worker: keeps a copy of the app's files so it opens offline |
+| `wrangler.jsonc`, `.assetsignore` | Cloudflare hosting: serve the files as they are, minus the ones that aren't part of the site |
 | `privacy.html` | The privacy policy (Google requires it before publishing sign-in) |
 | `fonts/` | Geist (SIL Open Font License, see `fonts/OFL.txt`) |
 | `icons/` | App icons: 192px, 512px, a "maskable" 512px for Android, and 180px for iPhone |
