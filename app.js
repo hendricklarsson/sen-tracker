@@ -291,6 +291,8 @@ function makeId() {
  */
 function start() {
   registerServiceWorker();
+  // Pop-ups can also close by Escape, their × or the phone's own Back.
+  for (const id of ['sheet', 'receipt-viewer']) $(id).addEventListener('close', syncBackGuard);
   moveOldStorage();
 
   state.period = { type: 'month', value: currentMonth() };
@@ -1227,6 +1229,7 @@ function showScreen(name) {
   updateNav();
   renderScreen(name);
   window.scrollTo(0, 0);
+  syncBackGuard();
 }
 
 /**
@@ -1412,12 +1415,15 @@ function renderHome() {
     .map((name) => ({ name, amount: sumAmounts(totalList.filter((e) => e.category === name)) }))
     .filter((s) => s.amount > 0)
     .sort((a, b) => b.amount - a.amount);
-  const shareBlock = shares.length ? h('div', { class: 'share' },
+  // The bar always shows: an empty track until something is spent.
+  const shareBlock = h('div', { class: 'share' },
     h('div', { class: 'share-bar', 'aria-hidden': 'true' }, h('div', { class: 'bars' },
-      shares.map((s) => h('span', { 'data-cat': s.name, style: 'flex:' + s.amount })))),
-    h('ul', { class: 'legend', 'aria-label': 'Spending by category' },
+      shares.length ? shares.map((s) => h('span', { 'data-cat': s.name, style: 'flex:' + s.amount + ' 1 0px' }))
+        : h('span', { class: 'empty' }))),
+    shares.length ? h('ul', { class: 'legend', 'aria-label': 'Spending by category' },
       shares.map((s) => h('li', { 'data-cat': s.name }, h('span', { class: 'sw', 'aria-hidden': 'true' }), catLabel(s.name),
-        ' ', h('span', { class: 'p' }, Math.round((s.amount / total) * 100) + '%'))))) : null;
+        ' ', h('span', { class: 'p' }, Math.round((s.amount / total) * 100) + '%'))))
+      : h('p', { class: 'legend-empty' }, 'Nothing spent yet. Each category’s share shows here.'));
 
   let body;
   if (!list.length) {
@@ -2177,6 +2183,7 @@ function startSelecting(firstId) {
   updateNav();
   renderHome();
   updateSelectBar();
+  syncBackGuard();
 }
 
 /** Stops choosing. */
@@ -2186,6 +2193,7 @@ function stopSelecting() {
   state.selected.clear();
   updateNav();
   if (state.screen === 'home') renderHome();
+  syncBackGuard();
 }
 
 /** Select All / Select None for the expenses showing. */
@@ -2347,6 +2355,7 @@ function openViewer(src, values) {
     h('div', { class: 'viewer-image-wrap' }, h('img', { src, alt: 'Receipt photo for ' + catLabel(values.category) + ', ' + rm(values.amount) })),
     h('div', { class: 'cap' }, catLabel(values.category) + ', ' + rm(values.amount), h('p', { class: 'd' }, formatDay(values.date, true))));
   viewer.showModal();
+  syncBackGuard();
 }
 
 // ===========================================================================
@@ -2706,11 +2715,18 @@ function showToast(message, options = {}) {
     options.undo ? h('button', { type: 'button', class: 'undo', onclick: options.undo }, 'Undo') : null,
     h('button', { type: 'button', class: 'x', 'aria-label': 'Dismiss', onclick: hideToast }, icon('close', 18, 2.4)));
   toast.hidden = false;
+  // Plain messages ("Expense saved") close by themselves; an Undo gets a
+  // little longer. Errors, and a delete still waiting to be sent, stay until closed.
+  if (!options.isError && !options.onClose) {
+    const mine = state.toast;
+    mine.timer = setTimeout(() => { if (state.toast === mine) hideToast(); }, options.undo ? 6000 : 3000);
+  }
 }
 
 /** Closes the message (and runs its onClose, e.g. sends a waiting delete). */
 function hideToast() {
   const current = state.toast;
+  if (current && current.timer) clearTimeout(current.timer);
   state.toast = null;
   $('toast').hidden = true;
   if (current && current.onClose) current.onClose();
@@ -2750,6 +2766,7 @@ function fillSheet(opts, ...children) {
 function openSheet() {
   const sheet = $('sheet');
   if (!sheet.open) sheet.showModal();
+  syncBackGuard();
   if (!sheet.dataset.wired) {
     sheet.dataset.wired = 'yes';
     sheet.addEventListener('click', (event) => {
@@ -2764,6 +2781,52 @@ function openSheet() {
 function closeSheet() {
   for (const id of ['sheet', 'receipt-viewer']) if ($(id).open) $(id).close();
 }
+
+// ---------------------------------------------------------------------------
+// The phone's Back button
+// ---------------------------------------------------------------------------
+// Home (with nothing open on top) is the last stop: Back there closes the
+// app. Anywhere else, the app keeps one extra step in the browser's history,
+// so Back comes here instead: it closes the pop-up on top, or leaves the
+// form, or stops choosing, or returns to Home.
+
+const backGuard = { pushed: false, skip: 0 };
+
+/** True on Home with nothing open on top (or outside the app, e.g. unlock). */
+function atRest() {
+  if ($('app-screen').hidden) return true;
+  return state.screen === 'home' && !$('sheet').open && !$('receipt-viewer').open && !state.selecting;
+}
+
+/** Adds the extra history step when leaving Home, and takes it back on return. */
+function syncBackGuard() {
+  const rest = atRest();
+  if (!rest && !backGuard.pushed) {
+    history.pushState({ sen: 'away' }, '');
+    backGuard.pushed = true;
+  } else if (rest && backGuard.pushed) {
+    backGuard.pushed = false;
+    backGuard.skip++; // this history.back() is ours, not the user's
+    history.back();
+  }
+}
+
+/** One step back toward Home. */
+function goBackOneStep() {
+  if ($('receipt-viewer').open) $('receipt-viewer').close();
+  else if ($('sheet').open) closeSheet();
+  else if (state.screen === 'form') formBack();
+  else if (state.selecting) stopSelecting();
+  else if (state.screen !== 'home') showScreen('home');
+}
+
+window.addEventListener('popstate', () => {
+  if (backGuard.skip) { backGuard.skip--; return; }
+  backGuard.pushed = false;
+  if ($('app-screen').hidden) return; // sign-in or unlock: nothing to step back through
+  goBackOneStep();
+  syncBackGuard();
+});
 
 // Start once every script (including passphrase.js) has loaded.
 document.addEventListener('DOMContentLoaded', start);
