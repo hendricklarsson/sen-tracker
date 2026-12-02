@@ -1416,8 +1416,8 @@ function renderHome() {
     .filter((s) => s.amount > 0)
     .sort((a, b) => b.amount - a.amount);
   // The bar always shows: an empty track until something is spent.
-  const shareBlock = h('div', { class: 'share' },
-    h('div', { class: 'share-bar', 'aria-hidden': 'true' }, h('div', { class: 'bars' },
+  const shareBlock = h('div', { class: 'spend' },
+    h('div', { class: 'spend-split', 'aria-hidden': 'true' }, h('div', { class: 'bars' },
       shares.length ? shares.map((s) => h('span', { 'data-cat': s.name, style: 'flex:' + s.amount + ' 1 0px' }))
         : h('span', { class: 'empty' }))),
     shares.length ? h('ul', { class: 'legend', 'aria-label': 'Spending by category' },

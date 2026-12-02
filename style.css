@@ -586,14 +586,15 @@ button.row:active { opacity: 0.7; }
 .total .amt { display: flex; align-items: baseline; gap: 8px; }
 .total .cur { font-size: 22px; font-weight: 600; }
 .total .num { min-width: 0; font-weight: 700; letter-spacing: -0.04em; line-height: 1.05; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
-.share { margin: 20px 14px 0; display: flex; flex-direction: column; gap: 14px; }
-.share-bar { padding: 6px; border-radius: 18px; border: 1.5px solid var(--line2); background: var(--card); box-shadow: 0 8px 20px rgba(20, 22, 40, 0.08); }
-.share-bar .bars { display: flex; gap: 4px; height: 40px; }
-.share-bar .bars span { min-width: 6px; border-radius: 4px; background: var(--bar); }
-.share-bar .bars span:first-child { border-radius: 12px 4px 4px 12px; }
-.share-bar .bars span:last-child { border-radius: 4px 12px 12px 4px; }
-.share-bar .bars span:only-child { border-radius: 12px; }
-.share-bar .bars span.empty { flex: 1 1 0px; background: var(--seg); }
+/* Named "spend-split", not "share-bar": ad blockers (e.g. Samsung Internet's) hide "share" bars as social buttons. */
+.spend { margin: 20px 14px 0; display: flex; flex-direction: column; gap: 14px; }
+.spend-split { padding: 6px; border-radius: 18px; border: 1.5px solid var(--line2); background: var(--card); box-shadow: 0 8px 20px rgba(20, 22, 40, 0.08); }
+.spend-split .bars { display: flex; gap: 4px; height: 40px; }
+.spend-split .bars span { min-width: 6px; border-radius: 4px; background: var(--bar); }
+.spend-split .bars span:first-child { border-radius: 12px 4px 4px 12px; }
+.spend-split .bars span:last-child { border-radius: 4px 12px 12px 4px; }
+.spend-split .bars span:only-child { border-radius: 12px; }
+.spend-split .bars span.empty { flex: 1 1 0px; background: var(--seg); }
 .legend-empty { font-size: 14px; color: var(--sub); padding: 0 4px; }
 .legend { padding: 0 10px; display: flex; flex-wrap: wrap; gap: 8px 16px; }
 .legend li { display: flex; align-items: center; gap: 6px; font-size: 14px; font-weight: 600; }
