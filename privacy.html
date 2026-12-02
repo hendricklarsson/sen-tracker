@@ -1,20 +1,22 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-theme="light">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Privacy Policy · Sen Tracker</title>
-  <meta name="theme-color" content="#07080b">
+  <meta name="theme-color" content="#f3f3f8">
+  <script>
+    try { document.documentElement.dataset.theme = localStorage.getItem('sen.theme') || 'light'; } catch (e) { /* storage blocked */ }
+  </script>
   <link rel="stylesheet" href="style.css">
-  <link rel="icon" href="icons/icon-192.png?v=9">
+  <link rel="icon" href="icons/icon-192.png?v=10">
 </head>
-<body data-wash="vault">
-  <div class="mesh" aria-hidden="true"></div>
+<body>
   <!-- Google requires a privacy policy link before the sign-in can be
        published to everyone. Keep this page true: update it if the app
        starts collecting anything new. -->
   <main class="page">
-    <p><a class="btn btn-secondary btn-back" href="./">← Back to Sen Tracker</a></p>
+    <p><a class="btn btn-outline btn-small" href="./">← Back to Sen Tracker</a></p>
     <div class="card">
     <h1>Privacy Policy</h1>
     <p>Last updated: 23 November 2026</p>
@@ -83,7 +85,7 @@
 
     <h2>Deleting Your Data</h2>
     <p>
-      Deleting an entry in History removes it from the Sheet and moves its
+      Deleting an expense on Home removes it from the Sheet and moves its
       photo to the trash. To remove everything at once, including your locked
       key box, open <strong>Settings → Delete Account</strong> at any time.
       Photos in the trash are deleted permanently by Google within 30 days.

@@ -1,19 +1,24 @@
 <!doctype html>
-<html lang="en-MY">
+<html lang="en-MY" data-theme="light">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>Sen Tracker</title>
-  <meta name="description" content="Know where every ringgit goes, in plain words.">
+  <meta name="description" content="Add an expense in seconds. See where your money goes each month.">
   <link rel="preload" href="fonts/Geist-latin.woff2" as="font" type="font/woff2" crossorigin>
+  <!-- Set the theme before anything is drawn, so a dark-mode user never
+       sees a flash of the light theme. (Settings → Theme saves it.) -->
+  <script>
+    try { document.documentElement.dataset.theme = localStorage.getItem('sen.theme') || 'light'; } catch (e) { /* storage blocked */ }
+  </script>
   <link rel="stylesheet" href="style.css">
 
   <!-- Installable app: name, icons and colours for phones. -->
   <link rel="manifest" href="manifest.json">
-  <link rel="icon" href="icons/icon-192.png?v=9">
-  <link rel="apple-touch-icon" href="icons/apple-touch-icon.png?v=9">
+  <link rel="icon" href="icons/icon-192.png?v=10">
+  <link rel="apple-touch-icon" href="icons/apple-touch-icon.png?v=10">
   <meta name="apple-mobile-web-app-title" content="Sen Tracker">
-  <meta name="theme-color" content="#07080b">
+  <meta id="theme-color" name="theme-color" content="#f3f3f8">
 
   <!-- "defer" runs the scripts in this order after the page is parsed:
        Google's sign-in library, our settings, the encryption, the PDF
@@ -26,33 +31,36 @@
   <script src="app.js" defer></script>
   <script src="passphrase.js" defer></script>
 </head>
-<body data-wash="signin">
-
-  <!-- The coloured wash behind every screen. app.js sets body[data-wash]. -->
-  <div class="mesh" aria-hidden="true"></div>
+<body>
 
   <!-- ================= Sign In ================= -->
   <main id="signin-screen" class="signin" hidden>
-    <span class="mark" aria-hidden="true">sen</span>
-    <h1 class="title">Know Where Every <span class="sub">Ringgit Goes</span></h1>
-    <p class="lede">Add what you spend. See it by day, month and year.</p>
+    <span data-logo="big"></span>
+
+    <!-- A picture of the app: the flower with two example expenses. -->
+    <div class="hero" aria-hidden="true">
+      <span class="ring"></span>
+      <span data-flower class="flower"></span>
+      <span class="sticker one" data-cat="Food"><span class="s-ic" data-icon="Food" data-size="17"></span>Food<span class="amt">RM 8.50</span></span>
+      <span class="sticker two" data-cat="Bills"><span class="s-ic" data-icon="Bills" data-size="17"></span>Bills<span class="amt">RM 96.00</span></span>
+    </div>
+
+    <h1 class="hello">Hello! Let’s track <span>your spending.</span></h1>
+    <p class="intro">Add an expense in seconds. See where your money goes each month.</p>
+    <div id="signin-message" class="note-box" hidden></div>
     <div class="spacer"></div>
 
-    <div id="signin-message" class="notice" hidden></div>
-    <div id="google-button" class="google-button"></div>
-    <button id="demo-button" type="button" class="btn btn-secondary btn-block">Try the Demo, No Sign-In</button>
-
-    <!-- On a 94% solid plate, so its contrast never depends on the glow. -->
-    <div class="card privacy-plate">
-      <span class="line"><span data-icon="lock"></span>Your entries are encrypted on your phone.</span>
-      <span style="display:flex;flex-wrap:wrap;justify-content:space-between;gap:0 12px">
-        <button id="signin-see" type="button" class="link-button big">What the Developer Can See</button>
-        <a class="link-button big" href="privacy.html">Privacy Policy</a>
-      </span>
+    <div class="signin-actions">
+      <div id="google-button" class="google-button"></div>
+      <button id="demo-button" type="button" class="btn btn-outline strong">Try the Demo, No Sign-In</button>
+    </div>
+    <div class="signin-foot">
+      <span class="line"><span data-icon="lock" data-size="16"></span>Encrypted on your phone</span>
+      <button id="signin-see" type="button" class="link">What the Developer Can See</button>
     </div>
   </main>
 
-  <!-- ================= Passphrase, recovery code and recovery screens =================
+  <!-- ================= Setup, unlock and recovery =================
        Filled in by passphrase.js. No tab bar here: each step has one way on. -->
   <main id="vault-screen" class="vault" hidden></main>
 
@@ -60,112 +68,103 @@
   <div id="app-screen" hidden>
     <main id="app-main" class="app">
 
-      <!-- Overview: filled in by renderOverview() in app.js -->
-      <section id="screen-overview" class="screen" aria-labelledby="overview-title" hidden></section>
-
-      <!-- History: filled in by renderHistory() -->
-      <section id="screen-history" class="screen" aria-labelledby="history-title" hidden></section>
+      <!-- Home: the month's total and every expense. Filled in by renderHome(). -->
+      <section id="screen-home" class="screen" aria-labelledby="home-title" hidden></section>
 
       <!-- Settings: filled in by renderSettings() -->
       <section id="screen-settings" class="screen" aria-labelledby="settings-title" hidden></section>
 
-      <!-- Add Expense and Edit Expense share this one form. The order follows
-           how people remember a purchase: how much, when, what it was, then
-           the category. The tab bar is hidden here; the ways out are Save or
-           Back. -->
+      <!-- New Expense and Edit Expense share this one form. -->
       <section id="screen-form" class="screen" aria-labelledby="form-title" hidden>
         <div class="form-top">
-          <button id="form-back" type="button" class="btn btn-secondary btn-icon" aria-label="Back"><span data-icon="back"></span></button>
+          <button id="form-back" type="button" class="round-btn" aria-label="Back"><span data-icon="back"></span></button>
+          <span data-logo="mark-small"></span>
           <span class="req-note"><span class="req" aria-hidden="true">*</span> Required</span>
         </div>
         <div id="form-demo-banner"></div>
-        <h1 id="form-title" class="title"><span id="form-title-1">Add</span> <span id="form-title-2" class="sub plain">Expense</span></h1>
+        <h1 id="form-title" class="form-title">New Expense</h1>
 
         <form id="expense-form" class="form" novalidate>
-          <!-- The amount tile glows in the chosen category's colour. -->
-          <label id="amount-card" class="amount-card" for="amount">
+          <!-- The amount card takes on the chosen category's colour. -->
+          <div id="amount-card" class="amount-card">
             <span class="top">
-              <span class="k">Amount <span class="req" aria-hidden="true">*</span></span>
-              <span id="amount-cat" class="cat-badge"></span>
+              <label for="amount">Amount <span class="req" aria-hidden="true">*</span></label>
+              <span id="amount-cat" class="cat"></span>
             </span>
             <span class="amount-line">
-              <span class="cur" aria-hidden="true">RM</span>
+              <span id="amount-cur" class="cur" aria-hidden="true">RM</span>
               <input id="amount" class="amount-input" type="text" inputmode="decimal" required aria-required="true"
-                     autocomplete="off" placeholder="0.00" aria-describedby="amount-error">
+                     autocomplete="off" placeholder="0.00" maxlength="12" aria-describedby="amount-error">
             </span>
-            <span id="amount-error" class="amount-error" role="alert" hidden><span id="amount-error-icon"></span><span id="amount-error-text">Type an amount first.</span></span>
-          </label>
-
-          <!-- When: the phone's own date and time pickers lie invisibly over these pills. -->
-          <div id="when-pills" class="when-pills">
-            <label id="date-pill" class="when-pill">
-              <span class="ic"><span data-icon="calendar"></span></span>
-              <span style="min-width:0"><span class="k">Date</span><span id="date-label" class="v">Today</span></span>
-              <input id="date-input" type="date" aria-label="Date">
-            </label>
-            <label id="time-pill" class="when-pill">
-              <span class="ic"><span data-icon="clock"></span></span>
-              <span style="min-width:0"><span class="k">Time</span><span id="time-label" class="v"></span></span>
-              <input id="time-input" type="time" aria-label="Time">
-            </label>
-            <label id="datetime-pill" class="when-pill" hidden>
-              <span class="ic"><span data-icon="calendar"></span></span>
-              <span style="min-width:0"><span class="k">Date and time</span><span id="datetime-label" class="v"></span></span>
-              <input id="datetime-input" type="datetime-local" aria-label="Date and time">
-            </label>
           </div>
+          <p id="amount-error" class="note-box" role="alert" hidden><span data-icon="alert"></span><span id="amount-error-text" class="text">Enter an amount to save this expense.</span></p>
 
-          <div class="card details">
+          <p id="category-label" class="cat-label">Category</p>
+          <!-- Category options, built by app.js from CATEGORIES. -->
+          <div id="category-grid" class="cat-grid" role="group" aria-labelledby="category-label"></div>
+
+          <div class="details">
+            <div class="when">
+              <button id="date-button" type="button" aria-haspopup="dialog"><span class="k">Date</span><span id="date-label" class="v"></span></button>
+              <button id="time-button" type="button" aria-haspopup="dialog"><span class="k">Time</span><span id="time-label" class="v"></span></button>
+            </div>
             <label class="note-row">
               <span class="k">Note</span>
-              <input id="note" type="text" maxlength="200" autocomplete="off" placeholder="Add a note">
+              <input id="note" type="text" maxlength="200" autocomplete="off" placeholder="What was it for?">
             </label>
-            <!-- Receipt photo: a button to add one, or the photo with Replace / Remove. -->
-            <input id="photo-input" type="file" accept="image/*" class="visually-hidden" tabindex="-1">
-            <button id="photo-add" type="button" class="photo-add"><span data-icon="camera"></span><span class="grow">Add Receipt Photo</span><span class="opt">Optional</span></button>
-            <div id="photo-has" class="photo-has" hidden>
-              <button id="photo-view" type="button" class="photo-thumb-button" aria-label="View receipt photo"><img id="photo-thumb" class="photo-thumb" alt=""></button>
-              <span class="grow">Receipt<br>photo</span>
-              <button id="photo-replace" type="button" class="btn btn-secondary btn-small" hidden>Replace</button>
-              <button id="photo-remove" type="button" class="btn btn-quiet-danger btn-small">Remove</button>
+            <!-- Receipt photo (optional): a button to add one, or the photo with Replace / Remove. -->
+            <div class="photo-row">
+              <input id="photo-input" type="file" accept="image/*" class="visually-hidden" tabindex="-1">
+              <button id="photo-add" type="button" class="photo-add"><span data-icon="camera"></span><span class="grow">Add Receipt Photo</span><span class="opt">Optional</span></button>
+              <div id="photo-has" class="photo-has" hidden>
+                <button id="photo-view" type="button" class="photo-thumb-button" aria-label="View receipt photo"><img id="photo-thumb" class="photo-thumb" alt=""></button>
+                <span class="grow">Receipt Photo</span>
+                <button id="photo-replace" type="button" class="btn btn-outline btn-small" hidden>Replace</button>
+                <button id="photo-remove" type="button" class="btn btn-danger-outline btn-small">Remove</button>
+              </div>
             </div>
           </div>
 
-          <p id="category-label" class="category-label">Category <span class="req" aria-hidden="true">*</span></p>
-          <!-- In Edit, the category is one row with Change, since it's already set. -->
-          <button id="category-row" type="button" class="card category-row" aria-expanded="false" aria-controls="category-chips" hidden>
-            <span id="category-row-tile" class="tile"></span>
-            <span class="grow"><span class="k">Category <span class="req" aria-hidden="true">*</span></span><span id="category-value" class="v"></span></span>
-            <span class="change">Change</span>
-          </button>
-          <!-- A radio group of capsules, built by app.js from CATEGORIES. -->
-          <div id="category-chips" class="chips" role="radiogroup" aria-labelledby="category-label" aria-required="true"></div>
-
+          <button id="form-delete" type="button" class="link delete-link" hidden>Delete Expense</button>
+          <div id="form-banner" class="note-box" role="alert" hidden></div>
           <div class="form-spacer"></div>
-          <div id="form-banner" class="notice notice-red" role="alert" hidden></div>
-          <button id="save-button" type="submit" class="btn btn-primary btn-block form-submit">Save Expense</button>
+          <button id="save-button" type="submit" class="btn btn-primary form-submit">Save Expense</button>
         </form>
       </section>
     </main>
 
-    <!-- Navigation: three labelled tabs in a dark pill, plus a separate Add. -->
+    <!-- Navigation: Home and Settings, with Add in the middle, joined like
+         drops of liquid (an SVG "goo" filter blends the three shapes). -->
     <nav id="tabbar" class="tabbar" aria-label="Main">
-      <div class="tabs">
-        <button type="button" class="tab" data-screen="overview"><span data-icon="home" data-size="22"></span>Home</button>
-        <button type="button" class="tab" data-screen="history"><span data-icon="history" data-size="22"></span>History</button>
-        <button type="button" class="tab" data-screen="settings"><span data-icon="settings" data-size="22"></span>Settings</button>
+      <div class="tabbar-inner">
+        <div class="goo" aria-hidden="true">
+          <svg width="332" height="84">
+            <defs>
+              <filter id="goo">
+                <feGaussianBlur in="SourceGraphic" stdDeviation="7"></feGaussianBlur>
+                <feColorMatrix values="1 0 0 0 0  0 1 0 0 0  0 0 1 0 0  0 0 0 22 -10"></feColorMatrix>
+              </filter>
+            </defs>
+            <g filter="url(#goo)">
+              <rect x="0" y="10" width="122" height="64" rx="32"></rect>
+              <circle cx="166" cy="42" r="32"></circle>
+              <rect x="210" y="10" width="122" height="64" rx="32"></rect>
+              <rect x="112" y="33" width="108" height="18" rx="9"></rect>
+            </g>
+          </svg>
+        </div>
+        <div class="tab-slot left"><button type="button" class="tab" data-screen="home"><span data-icon="home" data-size="22"></span>Home</button></div>
+        <button id="add-tab" type="button" class="add-tab" data-screen="add" aria-label="Add Expense"><span data-icon="plusCircle" data-size="26"></span></button>
+        <div class="tab-slot right"><button type="button" class="tab" data-screen="settings"><span data-icon="settings" data-size="22"></span>Settings</button></div>
       </div>
-      <button id="add-tab" type="button" class="add-tab" data-screen="add" aria-label="Add Expense"><span data-icon="plus" data-size="22"></span>Add</button>
     </nav>
 
-    <!-- Replaces the tabs while choosing entries in History. -->
+    <!-- Replaces the tab bar while choosing expenses to delete. -->
     <div id="selectbar" class="selectbar" hidden>
-      <div class="bar">
-        <button id="delete-selected" type="button" class="btn btn-danger" disabled>Select Entries First</button>
-      </div>
+      <button id="delete-selected" type="button" class="btn btn-danger" disabled>Choose Expenses to Delete</button>
     </div>
 
-    <!-- Short messages, e.g. "2 entries deleted · Undo". -->
+    <!-- Short messages, e.g. "2 expenses deleted · Undo". -->
     <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
   </div>
 
@@ -174,7 +173,6 @@
        page, and the Escape key closes it. app.js fills in each one. -->
   <dialog id="sheet" class="sheet" aria-labelledby="sheet-title"></dialog>
   <dialog id="receipt-viewer" class="viewer" aria-labelledby="viewer-title"></dialog>
-  <dialog id="page-dialog" class="page-dialog" aria-labelledby="page-title"></dialog>
 
 </body>
 </html>

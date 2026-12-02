@@ -15,7 +15,7 @@
 //
 // Used by app.js:
 //   const resources = await SenStatement.load();     // fonts + logo, once
-//   SenStatement.build({month, monthLabel, name, email, entries, previousEntries, generatedAt}, resources)
+//   SenStatement.build({month, monthLabel, name, email, currency, currencyName, entries, generatedAt}, resources)
 //     → {bytes, pages, fileName}
 
 'use strict';
@@ -23,28 +23,22 @@
 const SenStatement = (() => {
   const PAGE_W = 595.28;   // A4 width in points
   const PAGE_H = 841.89;   // A4 height in points
-  const LEFT = 44;
-  const RIGHT = PAGE_W - 44;
-  const BOTTOM_LIMIT = PAGE_H - 84; // content stops here; the footer goes below
+  const LEFT = 42;          // the design's 56px margins, in points
+  const RIGHT = PAGE_W - 42;
+  const BOTTOM_LIMIT = PAGE_H - 62; // content stops here; the footer goes below
 
-  const INK = [0.043, 0.051, 0.071];   // #0b0d12
-  const MUTED = [0.337, 0.357, 0.4];   // #565b66
-  const RULE = [0.86, 0.87, 0.89];
-  const GREEN = [0.122, 0.42, 0.208];        // less than last month
-  const GREEN_FILL = [0.89, 0.957, 0.906];
-  const GREEN_BORDER = [0.73, 0.86, 0.76];
-  const RED = [0.706, 0.137, 0.094];         // more than last month
-  const RED_FILL = [1, 0.925, 0.918];
-  const RED_BORDER = [0.95, 0.72, 0.7];
-  const ORANGE = [0.851, 0.329, 0.118];      // the biggest day
-  const SLATE = [0.32, 0.38, 0.52];          // other days
-  const WARN_FILL = [1, 0.957, 0.839];       // the "In Progress" notice
-  const WARN_BORDER = [0.91, 0.788, 0.478];
-  const WARN_INK = [0.361, 0.239, 0];
-  const CATEGORY_COLORS = {            // the app's category colours
-    Food: [0.851, 0.329, 0.118], Transport: [0.169, 0.541, 0.275], Bills: [0.384, 0.278, 0.847],
-    Shopping: [0.812, 0.216, 0.518], Health: [0.043, 0.525, 0.596], Entertainment: [0.612, 0.435, 0],
-    Other: [0.365, 0.392, 0.447],
+  // Sen Basic v6, light only: statements are printed on white paper.
+  const INK = [0.149, 0.157, 0.173];   // #26282c
+  const SUB = [0.333, 0.349, 0.4];     // #555966
+  const RULE = [0.89, 0.894, 0.918];   // #e3e4ea
+  const LINE = RULE;
+  const RED = [0.816, 0.078, 0.161];   // #d01429
+  const LOGO = [0.239, 0.027, 0.067];  // #3d0711
+  const BAND = [0.957, 0.957, 0.969];  // #f4f4f7
+  const CATEGORY_COLORS = {            // the app's category colours (names as shown)
+    Food: [1, 0.541, 0.239], Transport: [0.184, 0.584, 0.863], Bills: [0.424, 0.361, 0.906],
+    Shopping: [0.941, 0.314, 0.604], Health: [0.184, 0.694, 0.392], Fun: [0.949, 0.718, 0.020],
+    Other: [0.553, 0.569, 0.616],
   };
   const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August',
                   'September', 'October', 'November', 'December'];
@@ -265,7 +259,6 @@ const SenStatement = (() => {
   // -------------------------------------------------------------------------
 
   const number = new Intl.NumberFormat('en-MY', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-  const rm = (amount) => 'RM ' + number.format(amount);
   const sum = (entries) => entries.reduce((sen, e) => sen + Math.round(e.amount * 100), 0) / 100;
   const pad2 = (n) => String(n).padStart(2, '0');
   const shortDate = (textValue) => Number(textValue.slice(8)) + ' ' + MONTHS[Number(textValue.slice(5, 7)) - 1].slice(0, 3);
@@ -374,12 +367,6 @@ const SenStatement = (() => {
       roundedPath(x, top, w, h, r) + ' ' + mode + ' Q');
   }
 
-  /** A category colour dot centred at (x, y) (decoration: the name is beside it). */
-  function dot(doc, x, y, category) {
-    const r = 3.2;
-    paint(doc, 'q ' + color(CATEGORY_COLORS[category] || MUTED) + ' rg ' + roundedPath(x - r, y - r, r * 2, r * 2, r) + ' f Q');
-  }
-
   /**
    * Draws a chart as ONE tagged figure: drawFn's lines and words are drawn
    * plain, and `alt` is the text a screen reader reads instead.
@@ -397,78 +384,23 @@ const SenStatement = (() => {
     page.ops.push('EMC');
   }
 
-  /** The "sen" logo and app name, top left of every page (decoration). */
-  function brand(doc) {
-    if (doc.logo) {
-      // The app's mark: "sen" on a dark tile with a warm glow (56 × 52 in the app).
-      paint(doc, 'q ' + roundedPath(LEFT, 42, 32, 30, 7.5) + ' W n 32 0 0 30 ' + f(LEFT) + ' ' + f(PAGE_H - 72) + ' cm /Logo Do Q');
-    }
-    text(doc, null, LEFT + 42, 62, 'Sen Tracker', { font: 'B', size: 15 });
-  }
-
-  /** The title block on the right of every page; tagged on page 1 only. */
-  function titleBlock(doc, subtitle, tagged) {
-    text(doc, tagged ? tag('H1', doc.root) : null, RIGHT, 62, 'Monthly Statement', { font: 'B', size: 20, align: 'right' });
-    text(doc, tagged ? tag('P', doc.root) : null, RIGHT, 80, subtitle, { size: 11.5, fill: MUTED, align: 'right' });
-  }
-
-  /** The column positions of the "All Entries" table. */
-  const COLS = { date: LEFT, dot: LEFT + 62, category: LEFT + 70, note: LEFT + 174, amount: RIGHT };
-  const NOTE_WIDTH = RIGHT - 84 - COLS.note;
-  const ROW = 22; // row height
-
-  /** Draws the header row of "All Entries"; tagged once, decoration when repeated. */
-  function entryHeader(doc, table, repeated) {
-    const y = doc.page.y;
-    const owner = repeated ? null : tag('TR', table);
-    const th = (label, x, align) => text(doc, owner ? tag('TH', owner, { Scope: 'Column' }) : null, x, y, label,
-      { font: 'B', size: 10.5, align });
-    th('Date', COLS.date);
-    th('Category', COLS.category - 8);
-    th('Note', COLS.note);
-    th('Amount', COLS.amount, 'right');
-    rule(doc, y + 8, LEFT, RIGHT, 0.9, INK);
-    doc.page.y = y + 8 + 17;
-  }
-
-  /** "↓ RM 96.20" (less, green) / "↑ RM 7.60" (more, red) / "No change". */
-  function change(diff) {
-    if (diff === 0) return { words: 'No change', fill: MUTED };
-    return { words: (diff < 0 ? '↓ ' : '↑ ') + rm(Math.abs(diff)), fill: diff < 0 ? GREEN : RED };
+  /** A small rounded square in a category's colour (decoration: the name is beside it). */
+  function swatch(doc, x, top, size, category) {
+    paint(doc, 'q ' + color(CATEGORY_COLORS[category] || SUB) + ' rg ' + roundedPath(x, top, size, size, size / 3) + ' f Q');
   }
 
   /**
-   * A pie slice from angle a0 to a1 (radians, clockwise from 12 o'clock),
-   * built from bezier curves of at most a quarter turn each.
-   */
-  function slicePath(cx, cy, r, a0, a1) {
-    const pt = (a) => [cx + r * Math.sin(a), cy - r * Math.cos(a)]; // top-based y
-    const parts = [f(cx) + ' ' + f(PAGE_H - cy) + ' m'];
-    const [sx, sy] = pt(a0);
-    parts.push(f(sx) + ' ' + f(PAGE_H - sy) + ' l');
-    const steps = Math.ceil((a1 - a0) / (Math.PI / 2));
-    for (let i = 0; i < steps; i++) {
-      const t0 = a0 + ((a1 - a0) * i) / steps;
-      const t1 = a0 + ((a1 - a0) * (i + 1)) / steps;
-      const k = (4 / 3) * Math.tan((t1 - t0) / 4) * r;
-      const [x0, y0] = pt(t0);
-      const [x3, y3] = pt(t1);
-      const c1 = [x0 + k * Math.cos(t0), y0 + k * Math.sin(t0)];
-      const c2 = [x3 - k * Math.cos(t1), y3 - k * Math.sin(t1)];
-      parts.push([c1[0], PAGE_H - c1[1], c2[0], PAGE_H - c2[1], x3, PAGE_H - y3].map(f).join(' ') + ' c');
-    }
-    return parts.join(' ') + ' h';
-  }
-
-  /**
-   * Lays out the whole statement. Returns the document (pages + tags).
-   * Page 1: header (and the amber "In Progress" notice while the month is
-   * still going), details, four summary boxes, three charts, and spending
-   * by category compared with last month. Then every entry, oldest first,
-   * and the totals.
+   * Lays out the whole statement (Sen Basic v6). Returns the document.
+   * Page 1: the header (logo, "Monthly Statement", the month) over a red
+   * rule; Prepared For, Period, Generated and Currency; three totals; By
+   * Category (a bar and a table); then All Entries, oldest first, carried on
+   * over as many pages as needed, each with a small "continued" header. The
+   * last page ends with the totals. Every page has the footer.
    */
   function layout(options, resources) {
-    const { month, monthLabel, email, name, entries, previousEntries = [], generatedAt: now } = options;
+    const { month, monthLabel, email, name, entries, generatedAt: now } = options;
+    const symbol = options.currency || 'RM';
+    const money = (amount) => symbol + ' ' + number.format(amount);
     const doc = { pages: [], root: tag('Document', null), fonts: resources.fonts, logo: resources.logo, inFigure: false };
     for (const face of Object.values(doc.fonts)) face.used = new Map();
     addPage(doc);
@@ -476,262 +408,153 @@ const SenStatement = (() => {
     const [year, monthNumber] = month.split('-').map(Number);
     const monthName = MONTHS[monthNumber - 1];
     const mon = monthName.slice(0, 3);
-    const prevName = MONTHS[(monthNumber + 10) % 12];
     const lastDay = new Date(year, monthNumber, 0).getDate();
     const inProgress = now.getFullYear() === year && now.getMonth() + 1 === monthNumber;
     const daysSoFar = inProgress ? now.getDate() : lastDay;
     const total = sum(entries);
-    const prevTotal = sum(previousEntries);
-    const byDay = {};
-    for (const e of entries) byDay[e.date] = (byDay[e.date] || 0) + Math.round(e.amount * 100) / 100;
-    const spendingDays = Object.keys(byDay).length;
-    const generated = now.getDate() + ' ' + MONTHS[now.getMonth()].slice(0, 3) + ' ' + now.getFullYear() + ', ' + now.getHours() + ':' + pad2(now.getMinutes());
-    const asOf = daysSoFar + ' ' + mon;
-    const subtitle = inProgress ? monthLabel + ' · as of ' + asOf : monthLabel;
+    const spendingDays = new Set(entries.map((e) => e.date)).size;
+    const h12 = (time) => { if (!time) return '—'; const [hh, mm] = time.split(':').map(Number); return ((hh + 11) % 12 + 1) + ':' + pad2(mm) + (hh < 12 ? ' AM' : ' PM'); };
+    const generated = now.getDate() + ' ' + MONTHS[now.getMonth()].slice(0, 3) + ' ' + now.getFullYear() + ', ' + h12(pad2(now.getHours()) + ':' + pad2(now.getMinutes()));
 
-    // --- Header ---
-    brand(doc);
-    titleBlock(doc, subtitle, true);
-    let y = 100;
-
-    // --- "In Progress" notice (only while the month is still going) ---
-    if (inProgress) {
-      const p = tag('P', root);
-      const lines = wrap(doc, monthName + ' is not over yet. This statement covers 1 to ' + daysSoFar + ' ' + monthName +
-        ', as of ' + generated + '. Later spending is not included.', 'R', 10, RIGHT - LEFT - 120);
-      const h = 18 + lines.length * 13;
-      box(doc, LEFT, y, RIGHT - LEFT, h, 8, { stroke: WARN_BORDER, fill: WARN_FILL });
-      box(doc, LEFT + 10, y + h / 2 - 9, 86, 18, 4, { stroke: null, fill: WARN_INK });
-      text(doc, p, LEFT + 53, y + h / 2 + 3.4, 'IN PROGRESS', { font: 'B', size: 8.5, fill: [1, 1, 1], align: 'center' });
-      lines.forEach((line, i) => text(doc, p, LEFT + 108, y + 15 + i * 13, line, { size: 10, fill: WARN_INK }));
-      y += h + 14;
+    // --- Header: logo and app name on the left, the month on the right ---
+    if (doc.logo) {
+      paint(doc, 'q ' + roundedPath(LEFT, 33, 36, 36, 10.5) + ' W n 36 0 0 36 ' + f(LEFT) + ' ' + f(PAGE_H - 69) + ' cm /Logo Do Q');
     }
+    text(doc, null, LEFT + 45, 52, 'sen', { font: 'B', size: 21, fill: LOGO });
+    text(doc, null, LEFT + 45, 66, 'Sen Tracker', { font: 'B', size: 9.75, fill: SUB });
+    text(doc, tag('P', root), RIGHT, 45, 'Monthly Statement', { font: 'B', size: 11.25, fill: RED, align: 'right' });
+    text(doc, tag('H1', root), RIGHT, 70, monthLabel, { font: 'B', size: 22.5, align: 'right' });
+    rule(doc, 86, LEFT, RIGHT, 2.25, RED);
 
-    // --- Details: label above value, read as one paragraph each ---
-    rule(doc, y);
-    y += 20;
+    // --- Details: label above value ---
+    let y = 106;
+    const colW = (RIGHT - LEFT - 3 * 13.5) / 4.6; // the design's 1.25fr 1fr 1fr 1.35fr
+    const widths = [1.25, 1, 1, 1.35].map((k) => k * colW);
     const details = [
       ['Prepared For', name || email, name ? email : ''],
-      ['Period', '1 to ' + daysSoFar + ' ' + mon + ' ' + year + (inProgress ? ' (so far)' : ''), ''],
-      ['Generated', generated, ''],
+      ['Period', '1 to ' + daysSoFar + ' ' + mon + ' ' + year, inProgress ? 'So far' : ''],
+      // "2 Dec 2026, 4:15 AM": the date, with the time on the line below.
+      ['Generated', generated.split(', ')[0], generated.split(', ').slice(1).join(', ')],
+      ['Currency', (options.currencyName || 'Malaysian Ringgit') + ' (' + symbol + ')', ''],
     ];
+    let x = LEFT;
     details.forEach(([label, value, extra], i) => {
-      const x = LEFT + [0, 200, 360][i];
       const p = tag('P', root);
-      text(doc, p, x, y, label, { size: 10, fill: MUTED });
-      text(doc, p, x, y + 15, fit(doc.fonts.B, value, 11, 190), { font: 'B', size: 11 });
-      if (extra) text(doc, p, x, y + 29, fit(doc.fonts.R, extra, 9.5, 190), { size: 9.5, fill: MUTED });
+      text(doc, p, x, y, label, { font: 'B', size: 9.75, fill: SUB });
+      text(doc, p, x, y + 15, fit(doc.fonts.B, value, 11.25, widths[i]), { font: 'B', size: 11.25 });
+      if (extra) text(doc, p, x, y + 28, fit(doc.fonts.R, extra, 9.75, widths[i]), { size: 9.75, fill: SUB });
+      x += widths[i] + 13.5;
     });
-    y += name ? 40 : 28;
-    rule(doc, y);
-    y += 12;
+    y += details.some((d) => d[2]) ? 44 : 34;
 
-    // --- Four summary boxes ---
-    const boxW = (RIGHT - LEFT - 24) / 4;
-    const vs = prevTotal > 0 ? change(Math.round((total - prevTotal) * 100) / 100) : null;
-    [[inProgress ? 'Total So Far' : 'Total Spent', rm(total), INK],
-     ['Entries', String(entries.length), INK],
-     ['Daily Average', rm(spendingDays ? total / spendingDays : 0), INK],
-     ['vs ' + prevName, vs ? vs.words : 'No data', vs ? vs.fill : MUTED]].forEach(([label, value, fill], i) => {
-      const x = LEFT + i * (boxW + 8);
-      const tint = i === 3 && vs && vs.fill !== MUTED ? (vs.fill === GREEN ? [GREEN_FILL, GREEN_BORDER] : [RED_FILL, RED_BORDER]) : [null, RULE];
-      box(doc, x, y, boxW, 50, 10, { stroke: tint[1], fill: tint[0] });
+    // --- Three totals on a pale band ---
+    const bandH = 58;
+    box(doc, LEFT, y, RIGHT - LEFT, bandH, 9, { stroke: null, fill: BAND });
+    const cellW = (RIGHT - LEFT) / 3;
+    [[inProgress ? 'Total So Far' : 'Total Spent', money(total)], ['Entries', String(entries.length)],
+     ['Daily Average', money(spendingDays ? total / spendingDays : 0)]].forEach(([label, value], i) => {
+      const cx = LEFT + i * cellW;
+      if (i) paint(doc, 'q ' + color(LINE) + ' RG 0.75 w ' + f(cx) + ' ' + f(PAGE_H - y) + ' m ' + f(cx) + ' ' + f(PAGE_H - y - bandH) + ' l S Q');
       const p = tag('P', root);
-      text(doc, p, x + 11, y + 18, label, { size: 9.5, fill: i === 3 && vs ? fill : MUTED });
-      text(doc, p, x + 11, y + 38, fit(doc.fonts.B, value, 14, boxW - 18), { font: 'B', size: 14, fill });
+      text(doc, p, cx + 15, y + 21, label, { font: 'B', size: 9.75, fill: SUB });
+      text(doc, p, cx + 15, y + 45, fit(doc.fonts.B, value, 19.5, cellW - 26), { font: 'B', size: 19.5 });
     });
-    y += 64;
+    y += bandH + 26;
 
-    // --- Charts: Where It Went (pie), Spending by Day (bars), Compared With (bars) ---
-    const chartTop = y;
-    const leftW = 236;
-    const rightX = LEFT + leftW + 12;
-    const rightW = RIGHT - rightX;
-    const cats = CATEGORIES.map((c) => ({ name: c, amount: sum(entries.filter((e) => e.category === c)), n: entries.filter((e) => e.category === c).length }))
+    // --- By Category: a bar of each category's share, then a table ---
+    text(doc, tag('H2', root), LEFT, y, 'By Category', { font: 'B', size: 13.5 });
+    y += 11;
+    const cats = CATEGORIES.map((c) => { const own = entries.filter((e) => e.category === c); return { name: c, n: own.length, amount: sum(own) }; })
       .filter((c) => c.n > 0).sort((a, b) => b.amount - a.amount);
-    const share = (amount) => Math.round((amount / total) * 100);
-
-    box(doc, LEFT, chartTop, leftW, 196, 10);
-    text(doc, tag('H2', root), LEFT + 12, chartTop + 20, 'Where It Went', { font: 'B', size: 11.5 });
-    figure(doc, 'Pie chart of spending by category: ' + cats.map((c) => c.name + ' ' + share(c.amount) + '%').join(', ') + '.', () => {
-      const cx = LEFT + leftW / 2;
-      const cy = chartTop + 118;
-      const r = 44;
-      let a = 0;
-      const small = [];
-      const labels = { left: [], right: [] };
+    const share = (amount) => Math.round((amount / (total || 1)) * 100) + '%';
+    figure(doc, 'Bar of spending by category: ' + cats.map((c) => c.name + ' ' + share(c.amount)).join(', ') + '.', () => {
+      const gap = 2.25;
+      const usable = RIGHT - LEFT - gap * (cats.length - 1);
+      const min = 3;
+      let bx = LEFT;
       for (const c of cats) {
-        const sweep = (c.amount / total) * Math.PI * 2;
-        const a1 = a + sweep;
-        paint(doc, 'q ' + color(CATEGORY_COLORS[c.name]) + ' rg ' + (sweep >= Math.PI * 2 - 1e-6
-          ? roundedPath(cx - r, cy - r, r * 2, r * 2, r) : slicePath(cx, cy, r, a, a1)) + ' f Q');
-        if (share(c.amount) < 5) small.push(c.name + ' ' + share(c.amount) + '%');
-        else {
-          const mid = a + sweep / 2;
-          const side = Math.sin(mid) >= 0 ? 'right' : 'left';
-          labels[side].push({ c, y: cy - (r + 8) * Math.cos(mid) });
-        }
-        a = a1;
+        const w = Math.max(min, (c.amount / (total || 1)) * usable);
+        paint(doc, 'q ' + color(CATEGORY_COLORS[c.name] || SUB) + ' rg ' + roundedPath(bx, y, Math.min(w, RIGHT - bx), 9, 2.25) + ' f Q');
+        bx += w + gap;
       }
-      // Labels sit beside the pie, right of it or left of it, and are pushed
-      // apart so neighbouring small slices never print on top of each other.
-      for (const side of ['left', 'right']) {
-        const list = labels[side].sort((p, q) => p.y - q.y);
-        for (let i = 1; i < list.length; i++) list[i].y = Math.max(list[i].y, list[i - 1].y + 22);
-        const overflow = list.length ? list[list.length - 1].y - (chartTop + 186) : 0;
-        if (overflow > 0) list.forEach((l) => { l.y -= overflow; });
-        for (const l of list) {
-          const x = side === 'right' ? cx + r + 10 : cx - r - 10;
-          const align = side === 'right' ? 'left' : 'right';
-          text(doc, null, x, l.y - 1, l.c.name, { size: 8.5, align });
-          text(doc, null, x, l.y + 9, share(l.c.amount) + '%', { font: 'B', size: 8.5, align });
-        }
-      }
-      // Slices under 5% are named together at the top, so labels don't collide.
-      if (small.length) text(doc, null, cx, chartTop + 40, fit(doc.fonts.R, small.join(', '), 8.5, leftW - 20), { size: 8.5, align: 'center' });
     });
-
-    // Spending by Day
-    const dayBoxH = 104;
-    box(doc, rightX, chartTop, rightW, dayBoxH, 10);
-    text(doc, tag('H2', root), rightX + 12, chartTop + 20, 'Spending by Day', { font: 'B', size: 11.5 });
-    const days = Object.keys(byDay);
-    const biggest = days.length ? days.reduce((p, q) => (byDay[q] > byDay[p] ? q : p)) : null;
-    const dayLabel = (d) => ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'][new Date(year, monthNumber - 1, Number(d.slice(8))).getDay()] + ' ' + Number(d.slice(8)) + ' ' + mon;
-    figure(doc, 'Bar chart of spending for each day, 1 to ' + daysSoFar + ' ' + mon + '.' +
-      (biggest ? ' Biggest day ' + dayLabel(biggest) + ', ' + rm(byDay[biggest]) + '.' : ''), () => {
-      const x0 = rightX + 12;
-      const plotW = rightW - 24;
-      const base = chartTop + 70;
-      const step = plotW / lastDay;
-      const max = Math.max(...Object.values(byDay), 1);
-      for (let d = 1; d <= lastDay; d++) {
-        const key = month + '-' + pad2(d);
-        const x = x0 + (d - 1) * step + step * 0.15;
-        if (d > daysSoFar) {
-          paint(doc, 'q ' + color(RULE) + ' rg ' + roundedPath(x, base - 1.5, step * 0.7, 1.5, 0.5) + ' f Q');
-          continue;
-        }
-        const v = byDay[key] || 0;
-        if (!v) continue;
-        const hgt = Math.max(2, (v / max) * 44);
-        paint(doc, 'q ' + color(key === biggest ? ORANGE : SLATE) + ' rg ' + roundedPath(x, base - hgt, step * 0.7, hgt, Math.min(1.2, step * 0.3)) + ' f Q');
-      }
-      rule(doc, base + 0.5, x0, x0 + plotW, 0.6, MUTED);
-      text(doc, null, x0, base + 11, '1 ' + mon, { size: 8, fill: MUTED });
-      if (inProgress && daysSoFar < lastDay - 3 && daysSoFar > 4) {
-        text(doc, null, x0 + (daysSoFar - 0.5) * step, base + 11, daysSoFar + ' ' + mon + ' · today', { font: 'B', size: 8, align: 'center' });
-      }
-      text(doc, null, x0 + plotW, base + 11, lastDay + ' ' + mon, { size: 8, fill: MUTED, align: 'right' });
-      if (biggest) text(doc, null, x0, base + 25, 'Biggest: ' + dayLabel(biggest) + ', ' + rm(byDay[biggest]), { font: 'B', size: 8.5, fill: ORANGE });
-    });
-
-    // Compared With last month
-    const cmpTop = chartTop + dayBoxH + 10;
-    box(doc, rightX, cmpTop, rightW, 196 - dayBoxH - 10, 10);
-    text(doc, tag('H2', root), rightX + 12, cmpTop + 20, 'Compared With ' + prevName, { font: 'B', size: 11.5 });
-    figure(doc, prevTotal > 0
-      ? monthName + (inProgress ? ' so far ' : ' ') + rm(total) + ', ' + prevName + ' ' + rm(prevTotal) + '.'
-      : 'No entries in ' + prevName + ' to compare.', () => {
-      if (!(prevTotal > 0)) {
-        text(doc, null, rightX + 12, cmpTop + 44, 'No entries in ' + prevName + ' to compare.', { size: 9.5, fill: MUTED });
-        return;
-      }
-      const barX = rightX + 38;
-      const barW = rightW - 38 - 80;
-      const max = Math.max(total, prevTotal);
-      const rowsY = [cmpTop + 36, cmpTop + 52];
-      [[mon, total, vs && vs.fill === RED ? RED : GREEN], [prevName.slice(0, 3), prevTotal, [0.72, 0.74, 0.78]]].forEach(([label, v, c], i) => {
-        text(doc, null, rightX + 12, rowsY[i] + 3, label, { size: 9, fill: MUTED });
-        paint(doc, 'q ' + color(c) + ' rg ' + roundedPath(barX, rowsY[i] - 5, Math.max(2, (v / max) * barW), 9, 1.5) + ' f Q');
-        text(doc, null, RIGHT - 12, rowsY[i] + 3, rm(v), { font: i === 0 ? 'B' : 'R', size: 9, fill: i === 0 ? c : INK, align: 'right' });
-      });
-      text(doc, null, rightX + 12, cmpTop + 70, monthName + (inProgress ? ' so far' : '') + ' vs all of ' + prevName + '.', { size: 8.5, fill: MUTED });
-    });
-    y = chartTop + 196 + 26;
-
-    // --- By Category, with the change from last month ---
-    text(doc, tag('H2', root), LEFT, y, 'By Category', { font: 'B', size: 12.5 });
+    y += 30;
+    const catCols = [[LEFT, 'Category', 'left'], [RIGHT - 210, 'Entries', 'right'], [RIGHT - 60, 'Amount', 'right'], [RIGHT, 'Share', 'right']];
     const catTable = tag('Table', root);
-    const cols = [[LEFT, 'Category', 'left'], [LEFT + 288, 'Entries', 'right'], [LEFT + 378, 'Amount', 'right'], [LEFT + 432, 'Share', 'right'], [RIGHT, 'vs ' + prevName.slice(0, 3), 'right']];
-    y += 24;
-    const headRow = tag('TR', catTable);
-    cols.forEach(([x, label, align]) => text(doc, tag('TH', headRow, { Scope: 'Column' }), x, y, label, { font: 'B', size: 10.5, align }));
-    rule(doc, y + 8, LEFT, RIGHT, 0.9, INK);
-    y += 25;
+    const head = tag('TR', catTable);
+    catCols.forEach(([cx, label, align]) => text(doc, tag('TH', head, { Scope: 'Column' }), cx, y, label, { font: 'B', size: 9.75, fill: SUB, align }));
+    rule(doc, y + 6, LEFT, RIGHT, 1.1, INK);
+    y += 22;
     for (const c of cats) {
       const row = tag('TR', catTable);
-      const before = sum(previousEntries.filter((e) => e.category === c.name));
-      const ch = prevTotal > 0 ? change(Math.round((c.amount - before) * 100) / 100) : { words: '—', fill: MUTED };
-      const chWords = ch.words.replace('RM ', '');
-      dot(doc, LEFT + 4, y - 3.6, c.name);
-      text(doc, tag('TD', row), LEFT + 14, y, c.name, { size: 10.5 });
-      text(doc, tag('TD', row), cols[1][0], y, String(c.n), { size: 10.5, align: 'right' });
-      text(doc, tag('TD', row), cols[2][0], y, rm(c.amount), { size: 10.5, align: 'right' });
-      text(doc, tag('TD', row), cols[3][0], y, share(c.amount) + '%', { size: 10.5, align: 'right' });
-      text(doc, tag('TD', row), RIGHT, y, chWords, { font: 'B', size: 10.5, fill: ch.fill, align: 'right' });
-      rule(doc, y + 9);
-      y += 23;
+      swatch(doc, LEFT, y - 7.5, 9, c.name);
+      text(doc, tag('TD', row), LEFT + 15, y, c.name, { size: 10.9 });
+      text(doc, tag('TD', row), catCols[1][0], y, String(c.n), { size: 10.9, align: 'right' });
+      text(doc, tag('TD', row), catCols[2][0], y, money(c.amount), { size: 10.9, align: 'right' });
+      text(doc, tag('TD', row), catCols[3][0], y, share(c.amount), { size: 10.9, align: 'right' });
+      rule(doc, y + 7, LEFT, RIGHT, 0.75, LINE);
+      y += 21;
     }
+    y += 18;
 
-    // --- All Entries: a new page, oldest first, like a diary of the month ---
-    addPage(doc);
-    brand(doc);
-    titleBlock(doc, subtitle, false);
-    text(doc, tag('H2', root), LEFT, 114, 'All Entries, 1 to ' + daysSoFar + ' ' + mon, { font: 'B', size: 12.5 });
-    doc.page.y = 138;
+    // --- All Entries, oldest first; carried on to new pages as needed ---
+    const COL = { date: LEFT, time: LEFT + 85.5, cat: LEFT + 144, note: LEFT + 241.5, amount: RIGHT };
+    const NOTE_W = RIGHT - 95 - COL.note;
     const entryTable = tag('Table', root);
-    entryHeader(doc, entryTable, false);
+    const entriesTitle = (title, tagged) => {
+      text(doc, tagged ? tag('H2', root) : null, LEFT, y, title, { font: 'B', size: 13.5 });
+      y += 22;
+      const owner = tagged ? tag('TR', entryTable) : null;
+      [[COL.date, 'Date'], [COL.time, 'Time'], [COL.cat, 'Category'], [COL.note, 'Note'], [COL.amount, 'Amount', 'right']].forEach(([cx, label, align]) =>
+        text(doc, owner ? tag('TH', owner, { Scope: 'Column' }) : null, cx, y, label, { font: 'B', size: 9.75, fill: SUB, align }));
+      rule(doc, y + 6, LEFT, RIGHT, 1.1, INK);
+      y += 21;
+    };
+    const continued = () => {
+      addPage(doc);
+      text(doc, null, LEFT, 48, 'sen', { font: 'B', size: 16.5, fill: LOGO });
+      text(doc, null, RIGHT, 47, 'Monthly Statement · ' + monthLabel + ' · continued', { font: 'B', size: 9.75, fill: SUB, align: 'right' });
+      rule(doc, 60, LEFT, RIGHT, 1.1, INK);
+      y = 88;
+      entriesTitle('All Entries (continued)', false);
+    };
+    entriesTitle('All Entries', true);
+    const WD = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
     for (const e of entries) {
-      if (doc.page.y + 12 > BOTTOM_LIMIT) {
-        // New page: repeat the header so each page makes sense on its own.
-        // The repeats are decoration: the table is still one table.
-        addPage(doc);
-        brand(doc);
-        titleBlock(doc, subtitle, false);
-        text(doc, null, LEFT, 114, 'All Entries, Continued', { font: 'B', size: 12.5 });
-        doc.page.y = 138;
-        entryHeader(doc, entryTable, true);
-      }
-      const rowY = doc.page.y;
+      if (y + 6 > BOTTOM_LIMIT) continued();
       const row = tag('TR', entryTable);
-      text(doc, tag('TD', row), COLS.date, rowY, Number(e.date.slice(8)) + ' ' + mon, { size: 10.5, fill: MUTED });
-      dot(doc, COLS.dot, rowY - 3.6, e.category);
-      text(doc, tag('TD', row), COLS.category, rowY, e.category, { size: 10.5 });
-      text(doc, tag('TD', row), COLS.note, rowY, fit(doc.fonts.R, e.note || '—', 10.5, NOTE_WIDTH), { size: 10.5, fill: e.note ? INK : MUTED });
-      text(doc, tag('TD', row), COLS.amount, rowY, rm(e.amount), { size: 10.5, align: 'right' });
-      rule(doc, rowY + 9);
-      doc.page.y = rowY + ROW;
+      const dn = Number(e.date.slice(8));
+      text(doc, tag('TD', row), COL.date, y, WD[new Date(year, monthNumber - 1, dn).getDay()] + ', ' + dn + ' ' + mon, { size: 10.9 });
+      text(doc, tag('TD', row), COL.time, y, h12(e.time), { size: 10.9 });
+      swatch(doc, COL.cat, y - 7, 7.5, e.category);
+      text(doc, tag('TD', row), COL.cat + 13, y, e.category, { size: 10.9 });
+      text(doc, tag('TD', row), COL.note, y, fit(doc.fonts.R, e.note || '—', 10.9, NOTE_W), { size: 10.9, fill: e.note ? INK : SUB });
+      text(doc, tag('TD', row), COL.amount, y, money(e.amount), { font: 'B', size: 10.9, align: 'right' });
+      rule(doc, y + 6, LEFT, RIGHT, 0.75, LINE);
+      y += 19.5;
     }
 
-    // --- Totals on the right, closing the statement ---
-    // The totals block is about 96 points tall and may run down to just
-    // above the footer line.
-    if (doc.page.y + 96 > PAGE_H - 66) {
-      addPage(doc);
-      brand(doc);
-      titleBlock(doc, subtitle, false);
-      doc.page.y = 120;
-    }
-    y = doc.page.y + 10;
-    const totalsX = LEFT + 252;
-    [['Entries', String(entries.length)], ['Days with Spending', spendingDays + ' of ' + daysSoFar]].forEach(([label, value], i) => {
+    // --- Totals, closing the statement (about 70 points tall) ---
+    if (y + 64 > BOTTOM_LIMIT + 10) continued();
+    y += 4;
+    [['Entries', String(entries.length)], ['Days with Spending', spendingDays + ' of ' + daysSoFar]].forEach(([label, value]) => {
       const p = tag('P', root);
-      text(doc, p, totalsX, y + i * 21, label, { size: 10.5, fill: MUTED });
-      text(doc, p, RIGHT, y + i * 21, value, { size: 10.5, align: 'right' });
+      text(doc, p, LEFT, y, label, { size: 10.9, fill: SUB });
+      text(doc, p, RIGHT, y, value, { size: 10.9, align: 'right' });
+      y += 18;
     });
-    rule(doc, y + 31, totalsX, RIGHT, 0.9, INK);
+    rule(doc, y - 6, LEFT, RIGHT, 1.1, INK);
     const final = tag('P', root);
-    text(doc, final, totalsX, y + 52, inProgress ? 'Total as of ' + asOf : 'Total for ' + monthName, { font: 'B', size: 11.5 });
-    text(doc, final, RIGHT, y + 52, rm(total), { font: 'B', size: 11.5, align: 'right' });
-    text(doc, tag('P', root), LEFT, y + 84, 'This statement is for your own records. It is not a bank statement.', { size: 10, fill: MUTED });
+    text(doc, final, LEFT, y + 13, inProgress ? 'Total as of ' + daysSoFar + ' ' + mon : 'Total for ' + monthName, { font: 'B', size: 12.75 });
+    text(doc, final, RIGHT, y + 13, money(total), { font: 'B', size: 12.75, align: 'right' });
 
     // --- Footer on every page (decoration) ---
     doc.pages.forEach((page, i) => {
       doc.page = page;
-      rule(doc, PAGE_H - 58);
-      text(doc, null, LEFT, PAGE_H - 38, 'Amounts in Malaysian Ringgit (RM). Receipt photos are not included.', { size: 9.5, fill: MUTED });
-      text(doc, null, RIGHT, PAGE_H - 38, 'Page ' + (i + 1) + ' of ' + doc.pages.length, { size: 9.5, fill: MUTED, align: 'right' });
+      rule(doc, PAGE_H - 45, LEFT, RIGHT, 0.75, LINE);
+      text(doc, null, LEFT, PAGE_H - 31, 'This statement is for your own records. It is not a bank statement.', { size: 9, fill: SUB });
+      text(doc, null, LEFT, PAGE_H - 20, 'Made on your phone; your expenses stay encrypted there. Receipt photos are not included.', { size: 9, fill: SUB });
+      text(doc, null, RIGHT, PAGE_H - 31, 'Page ' + (i + 1) + ' of ' + doc.pages.length, { size: 9, fill: SUB, align: 'right' });
     });
     return doc;
   }
@@ -879,41 +702,26 @@ const SenStatement = (() => {
   let loading = null;
 
   /**
-   * Draws the app's "sen" mark (as on the sign-in screen: a near-black tile,
-   * a blurred lilac-pink-peach glow rising from the bottom, and "sen" in
-   * Geist) on a canvas, and saves it as a JPEG for the PDF.
+   * Draws the app's logo, the red flower on its dark tile, on a canvas and
+   * saves it as a JPEG for the PDF (the same shapes as the app's icon).
    */
   async function makeLogo() {
-    const w = 168;
-    const h = 156;
-    if (document.fonts && document.fonts.load) await document.fonts.load('700 57px Geist');
+    const size = 144;
     const canvas = document.createElement('canvas');
-    canvas.width = w;
-    canvas.height = h;
+    canvas.width = size;
+    canvas.height = size;
     const ctx = canvas.getContext('2d');
-    ctx.fillStyle = '#0b0c10';
-    ctx.fillRect(0, 0, w, h);
-    // radial-gradient(95% 62% at 50% 108%, #ffc58a 0, #ff4f9a 30%, #7a4dff 60%, #0b0c10 92%), blurred
-    ctx.save();
-    ctx.filter = 'blur(14px)';
-    ctx.translate(w / 2, h * 1.08);
-    ctx.scale(1, (0.62 * h) / (0.95 * w));
-    const glow = ctx.createRadialGradient(0, 0, 0, 0, 0, 0.95 * w);
-    glow.addColorStop(0, '#ffc58a');
-    glow.addColorStop(0.3, '#ff4f9a');
-    glow.addColorStop(0.6, '#7a4dff');
-    glow.addColorStop(0.92, '#0b0c10');
-    ctx.fillStyle = glow;
-    ctx.fillRect(-w, -h * 3, w * 2, h * 6);
-    ctx.restore();
-    ctx.fillStyle = '#f4f5f8';
-    ctx.font = '700 57px Geist, system-ui, sans-serif';
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    if ('letterSpacing' in ctx) ctx.letterSpacing = '-3px';
-    ctx.fillText('sen', w / 2, h / 2 - 4);
+    ctx.fillStyle = '#3d0711';
+    ctx.fillRect(0, 0, size, size);
+    const scale = (size * 0.72) / 24;
+    ctx.translate(size * 0.14, size * 0.14);
+    ctx.scale(scale, scale);
+    ctx.fillStyle = '#e3172f';
+    ctx.fill(new Path2D('M12 12C7.4 8.85 7.4 1.5 12 1.5C16.6 1.5 16.6 8.85 12 12zM12 12C13.57 6.65 20.56 4.38 21.99 8.76C23.41 13.13 16.42 15.4 12 12zM12 12C17.57 11.84 21.89 17.79 18.17 20.49C14.45 23.2 10.13 17.25 12 12zM12 12C13.87 17.25 9.55 23.2 5.83 20.49C2.11 17.79 6.43 11.84 12 12zM12 12C7.58 15.4 0.59 13.13 2.01 8.76C3.44 4.38 10.43 6.65 12 12z'));
+    ctx.fillStyle = '#ffd23f';
+    ctx.fill(new Path2D('M10.1 12a1.9 1.9 0 1 0 3.8 0a1.9 1.9 0 1 0 -3.8 0zM12.61 12.44L17.02 6.37L15.8 5.49L11.39 11.56zM14.81 5.93a1.6 1.6 0 1 0 3.2 0a1.6 1.6 0 1 0 -3.2 0z'));
     const blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/jpeg', 0.92));
-    return { bytes: new Uint8Array(await blob.arrayBuffer()), width: w, height: h };
+    return { bytes: new Uint8Array(await blob.arrayBuffer()), width: size, height: size };
   }
 
   /**
@@ -935,8 +743,8 @@ const SenStatement = (() => {
   }
 
   /**
-   * Builds the statement. entries: the month's saved entries, oldest first;
-   * previousEntries: last month's, for the comparisons.
+   * Builds the statement. entries: the month's saved entries, oldest first,
+   * with categories as shown in the app ("Fun", not "Entertainment").
    * resources: the result of load(). Returns the file's bytes, its page
    * count and a file name like "sen-tracker-nov-2026.pdf".
    */

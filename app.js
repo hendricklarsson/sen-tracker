@@ -17,15 +17,15 @@
 //      until the "Undo" message is closed before they reach the server.
 //
 // Sections (search for the numbers):
-//   1. Settings and state      9. Choose period pop-up
-//   2. Icons and tiny helpers  10. Add and Edit expense
-//   3. Start-up and demo       11. History
+//   1. Settings and state      9. Pop-ups for Home: details, filter, period
+//   2. Icons and tiny helpers  10. New and Edit Expense (+ date and time)
+//   3. Start-up and demo       11. Choosing several expenses
 //   4. Sign-in and session     12. Receipts
-//   5. Talking to the script   13. Settings, Help, What the Developer Can See
+//   5. Talking to the script   13. Settings
 //   6. Entries, encryption     14. PDF statement
-//      and the cache           15. Toast, notices and pop-ups
+//      and the cache           15. Toast, sheets and dialogs
 //   7. Dates and money
-//   8. Navigation and Overview
+//   8. Navigation and Home
 
 'use strict';
 
@@ -42,12 +42,23 @@ const TOKEN_KEY = 'sen.session';               // where the sign-in is kept
 const CACHE_PREFIX = 'sen.expenses.';          // + email: one cache per user (encrypted)
 const PENDING_DELETE_PREFIX = 'sen.pendingDelete.'; // + email: deletes not sent yet
 const NAME_PREFIX = 'sen.name.';               // + email: the name chosen in Settings
-const LAST_CATEGORY_KEY = 'sen.lastCategory';  // the category used last time
+const THEME_KEY = 'sen.theme';                 // Settings → Theme: 'light', 'dark' or 'auto'
+const CURRENCY_KEY = 'sen.currency';           // Settings → Currency: the symbol shown
 const EXPIRY_MARGIN_MS = 60 * 1000;            // treat tokens as expired 1 min early
 const REFRESH_BEFORE_MS = 5 * 60 * 1000;       // try to renew the sign-in 5 min before it ends
 const PHOTO_MAX_SIZE = 1280;                   // longest side of a receipt photo, in pixels
 const PHOTO_QUALITY = 0.75;                    // JPEG quality: text stays readable, files ~150 KB
-const CODE_URL = 'https://github.com/hendricklarsson/sen-tracker';
+
+// Settings → Currency. Only the symbol changes; amounts are not converted.
+const CURRENCIES = [['RM', 'Malaysian Ringgit'], ['S$', 'Singapore Dollar'], ['US$', 'US Dollar'], ['€', 'Euro'], ['£', 'British Pound']];
+
+/**
+ * The name a category is shown as. Entertainment is stored as before (so
+ * existing expenses keep working) but shown as the shorter "Fun".
+ */
+function catLabel(category) {
+  return category === 'Entertainment' ? 'Fun' : category;
+}
 
 // Everything the app currently knows, in one place.
 const state = {
@@ -79,15 +90,17 @@ const state = {
   recentlyEdited: new Set(), // ids edited this session ("Edited just now")
   receiptCache: new Map(),   // id → image already loaded, so opening it twice is instant
 
-  screen: 'overview',   // 'overview' | 'history' | 'settings' | 'form'
-  previousScreen: 'overview', // where Back on the form returns to
-  period: null,         // Overview's period: {type: 'day'|'month'|'year', value}
-  weekDay: null,        // the day picked in Overview's "This Week" strip
-  historyMonth: null,   // 'yyyy-mm' shown in History
-  historyFilter: 'All', // History's category filter
-  selecting: false,     // History's edit mode (choosing entries)
-  selected: new Set(),  // ids chosen in edit mode
-  form: null,           // the Add/Edit form: {mode, id?, original?, photo, saving, failed}
+  screen: 'home',       // 'home' | 'settings' | 'form'
+  previousScreen: 'home', // where Back on the form returns to
+  period: null,         // Home's period: {type: 'day'|'month'|'year', value}
+  // Home's Filter and Sort, and search: week 'all' or 0–4 (of the month),
+  // category 'All' or a name, sort 'new'|'old'|'high'|'low'.
+  view: { week: 'all', category: 'All', sort: 'new', searchOn: false, query: '' },
+  selecting: false,     // choosing several expenses (to delete)
+  selected: new Set(),  // ids chosen
+  form: null,           // New/Edit Expense: {mode, id?, original?, photo, saving, failed, date, time}
+  theme: 'light',       // Settings → Theme
+  currency: 'RM',       // Settings → Currency
 
   refreshTimer: null,   // renews the sign-in shortly before it expires
   expiryTimer: null,    // asks the user to sign in again if renewing didn't work
@@ -101,77 +114,62 @@ const state = {
 
 // Icon outlines from the design (24 × 24 grid, drawn with round lines).
 const ICONS = {
-  home: 'M4 11l8-7 8 7v9H4zM10 20v-6h4v6',
-  history: 'M3.5 12a8.5 8.5 0 1 0 2.6-6.1M3 4v4.5h4.5M12 7.5V12l3 2',
-  settings: 'M4 7h10M18 7h2M4 17h4M12 17h8M16 5a2 2 0 1 0 0 4a2 2 0 1 0 0-4zM10 15a2 2 0 1 0 0 4a2 2 0 1 0 0-4z',
+  home: 'M3 10.5L12 3l9 7.5M5 9v10a1 1 0 0 0 1 1h4v-6h4v6h4a1 1 0 0 0 1-1V9',
+  settings: 'M4 6h9M17 6h3M4 12h3M11 12h9M4 18h11M19 18h1M15 4v4M9 10v4M17 16v4',
+  plusCircle: 'M3 12a9 9 0 1 0 18 0a9 9 0 1 0-18 0M12 8v8M8 12h8',
   plus: 'M12 5v14M5 12h14',
+  search: 'M4.5 11a6.5 6.5 0 1 0 13 0a6.5 6.5 0 1 0-13 0M20 20l-4.3-4.3',
+  filter: 'M4 7h10M18 7h2M4 17h4M12 17h8M14 7a2 2 0 1 0 4 0a2 2 0 1 0-4 0M8 17a2 2 0 1 0 4 0a2 2 0 1 0-4 0',
+  checkAll: 'M2 12.5l4 4L15 7M9.5 15.5l1 1L22 7',
   calendar: 'M4 5h16v15H4zM4 10h16M9 3v4M15 3v4',
-  clock: 'M12 3a9 9 0 1 0 0 18a9 9 0 1 0 0-18zM12 7v5l3 2',
   camera: 'M4 8h3l2-3h6l2 3h3v11H4zM12 10a3.5 3.5 0 1 0 0 7a3.5 3.5 0 1 0 0-7z',
   next: 'M9 6l6 6-6 6',
   back: 'M15 6l-6 6 6 6',
   down: 'M6 9l6 6 6-6',
+  up: 'M6 15l6-6 6 6',
   close: 'M6 6l12 12M18 6L6 18',
   check: 'M5 12.5l4.5 4.5L19 7',
   edit: 'M4 20h4L19 9l-4-4L4 16zM13 7l4 4',
   trash: 'M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13',
   alert: 'M12 3a9 9 0 1 0 0 18a9 9 0 1 0 0-18zM12 7v6M12 16.5v.5',
+  warn: 'M12 4L2.5 20h19zM12 10v4M12 17v.5',
   info: 'M12 3a9 9 0 1 0 0 18a9 9 0 1 0 0-18zM12 8v5M12 16h.01',
   download: 'M12 4v11M7 10l5 5 5-5M5 20h14',
   share: 'M12 3v12M7 8l5-5 5 5M5 14v6h14v-6',
-  file: 'M7 3h7l4 4v14H7zM14 3v4h4',
   offline: 'M2 9a15 15 0 0 1 20 0M5 12.5a10 10 0 0 1 14 0M8.5 16a5 5 0 0 1 7 0M12 19.5h.01M3 3l18 18',
-  signOut: 'M14 4h5v16h-5M10 8l-4 4 4 4M6 12h10',
-  arrowDown: 'M12 5v14M6 13l6 6 6-6',
-  arrowUp: 'M12 19V5M6 11l6-6 6 6',
-  equals: 'M6 9.5h12M6 14.5h12',
   receipt: 'M6 3h12v18l-3-2-3 2-3-2-3 2zM9 8h6M9 12h6',
   lock: 'M7 11V8a5 5 0 0 1 10 0v3M5 11h14v10H5z',
-  lockSmall: 'M6 11h12v9H6zM9 11V8a3 3 0 0 1 6 0v3',
   key: 'M14 10a4 4 0 1 0-1.2 2.8L20 20M17 17l2-2',
-  refresh: 'M4 12a8 8 0 0 1 14-5.3M20 4v4h-4M20 12a8 8 0 0 1-14 5.3M4 20v-4h4',
-  phone: 'M7 3h10v18H7zM11 18h2',
   eye: 'M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12zM12 9a3 3 0 1 0 0 6a3 3 0 1 0 0-6z',
-  copy: 'M9 9h11v11H9zM5 15H4V4h11v1',
-  money: 'M12 3a9 9 0 1 0 0 18a9 9 0 1 0 0-18zM9 9.5h4.5a2 2 0 0 1 0 4H10.5a2 2 0 0 0 0 4H15M12 7v2M12 17v2',
-  tag: 'M3 12V4h8l10 10-8 8zM7 8h1',
-  noteLines: 'M5 4h14v16H5zM8 9h8M8 13h8M8 17h5',
-  mail: 'M4 6h16v12H4zM4 7l8 6 8-6',
+  eyeOff: 'M3 3l18 18M10.6 6.1A9.8 9.8 0 0 1 12 6c6.5 0 10 6 10 6a17 17 0 0 1-3 3.6M6.6 7.6C3.8 9.3 2 12 2 12s3.5 6 10 6c1.6 0 3-.3 4.3-.9M9.9 10a3 3 0 0 0 4.1 4.1',
   hash: 'M5 9h14M5 15h14M10 4L8 20M16 4l-2 16',
-  external: 'M14 4h6v6M20 4l-9 9M18 14v6H4V6h6',
-  help: 'M12 3a9 9 0 1 0 0 18a9 9 0 1 0 0-18zM9.5 9.5a2.5 2.5 0 1 1 3.5 2.3c-.6.3-1 .9-1 1.6V14M12 17h.01',
-  image: 'M4 5h16v14H4zM4 16l5-5 4 4 3-3 4 4M15 9h.01',
+  user: 'M12 4a4 4 0 1 0 0 8a4 4 0 1 0 0-8zM4 20c1.5-3.5 4.5-5 8-5s6.5 1.5 8 5',
+  shield: 'M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z',
+  checkCircle: 'M3 12a9 9 0 1 0 18 0a9 9 0 1 0-18 0M8 12.5l2.7 2.7L16 9.8',
+  xCircle: 'M3 12a9 9 0 1 0 18 0a9 9 0 1 0-18 0M9 9l6 6M15 9l-6 6',
+  copy: 'M9 9h11v11H9zM5 15H4V4h11v1',
 };
-// Category icons: an outline plus a soft filled shape behind it.
+// One glyph per category, from the design.
 const CATEGORY_ICONS = {
-  Food: 'M3.5 11.5h17a8.5 8.5 0 0 1-17 0zM13.5 3l-2.5 8.5M19.5 4.5l-6 7',
-  Transport: 'M4 17v-5l2.2-5.2A2 2 0 0 1 8 5.5h8a2 2 0 0 1 1.8 1.3L20 12v5zM4 12h16M7 14.5h2M15 14.5h2M6 17v2.5M18 17v2.5',
-  Bills: 'M6 3h12v18l-2-1.5-2 1.5-2-1.5-2 1.5-2-1.5L6 21zM9 8h6M9 12h6M9 16h3',
-  Shopping: 'M5 8h14l-1.2 11.2A2 2 0 0 1 15.8 21H8.2a2 2 0 0 1-2-1.8zM9 10V7a3 3 0 0 1 6 0v3',
-  Health: 'M12 20s-7.5-4.6-7.5-10.2A4.3 4.3 0 0 1 12 7a4.3 4.3 0 0 1 7.5 2.8C19.5 15.4 12 20 12 20zM12 10.5v5M9.5 13h5',
-  Entertainment: 'M3 7h18v3a2 2 0 0 0 0 4v3H3v-3a2 2 0 0 0 0-4zM14 7v2M14 11v2M14 15v2',
-  Other: 'M12 3l2.2 6.8L21 12l-6.8 2.2L12 21l-2.2-6.8L3 12l6.8-2.2z',
+  Food: 'M5 3v8a3 3 0 0 0 6 0V3M8 3v18M17 3c-2 2-2.5 4.5-2.5 7H19c0-3-.5-5-2-7zM17 10v11',
+  Transport: 'M5 16V8a3 3 0 0 1 3-3h8a3 3 0 0 1 3 3v8zM5 12h14M8 19v-3M16 19v-3M8.5 14.5h.01M15.5 14.5h.01',
+  Bills: 'M6 3h12v18l-3-2-3 2-3-2-3 2zM9 8h6M9 12h6',
+  Shopping: 'M5 8h14l-1 12H6zM9 8V6a3 3 0 0 1 6 0v2',
+  Health: 'M12 20s-7-4.5-7-10a4 4 0 0 1 7-2.6A4 4 0 0 1 19 10c0 5.5-7 10-7 10z',
+  Entertainment: 'M12 3l2.6 5.6 6.1.7-4.5 4.2 1.2 6L12 16.6 6.6 19.5l1.2-6L3.3 9.3l6.1-.7z',
+  Other: 'M5 12h.01M12 12h.01M19 12h.01',
 };
-const ICON_FILLS = {
-  Food: 'M3.5 11.5h17a8.5 8.5 0 0 1-17 0z',
-  Transport: 'M4 12h16v5H4z',
-  Bills: 'M6 3h12v18l-2-1.5-2 1.5-2-1.5-2 1.5-2-1.5L6 21z',
-  Shopping: 'M5 8h14l-1.2 11.2A2 2 0 0 1 15.8 21H8.2a2 2 0 0 1-2-1.8z',
-  Health: 'M12 20s-7.5-4.6-7.5-10.2A4.3 4.3 0 0 1 12 7a4.3 4.3 0 0 1 7.5 2.8C19.5 15.4 12 20 12 20z',
-  Entertainment: 'M3 7h11v10H3v-3a2 2 0 0 0 0-4z',
-  Other: 'M12 3l2.2 6.8L21 12l-6.8 2.2L12 21l-2.2-6.8L3 12l6.8-2.2z',
-  home: 'M4 11l8-7 8 7v9H4z',
-  history: 'M12 3.5a8.5 8.5 0 1 1 0 17a8.5 8.5 0 1 1 0-17z',
-  settings: 'M16 5a2 2 0 1 0 0 4a2 2 0 1 0 0-4zM10 15a2 2 0 1 0 0 4a2 2 0 1 0 0-4z',
-};
+
+// The logo: a red flower (five petals and a yellow stamen) on a dark tile.
+const FLOWER_PETALS = 'M12 12C7.4 8.85 7.4 1.5 12 1.5C16.6 1.5 16.6 8.85 12 12zM12 12C13.57 6.65 20.56 4.38 21.99 8.76C23.41 13.13 16.42 15.4 12 12zM12 12C17.57 11.84 21.89 17.79 18.17 20.49C14.45 23.2 10.13 17.25 12 12zM12 12C13.87 17.25 9.55 23.2 5.83 20.49C2.11 17.79 6.43 11.84 12 12zM12 12C7.58 15.4 0.59 13.13 2.01 8.76C3.44 4.38 10.43 6.65 12 12z';
+const FLOWER_STAMEN = 'M10.1 12a1.9 1.9 0 1 0 3.8 0a1.9 1.9 0 1 0 -3.8 0zM12.61 12.44L17.02 6.37L15.8 5.49L11.39 11.56zM14.81 5.93a1.6 1.6 0 1 0 3.2 0a1.6 1.6 0 1 0 -3.2 0z';
 
 // Shortcut for document.getElementById.
 const $ = (id) => document.getElementById(id);
 
 /**
  * Makes an SVG icon. Icons are decoration (the text next to them says what
- * they mean), so screen readers skip them (aria-hidden). Category and tab
- * icons get a soft filled shape behind the outline.
+ * they mean), so screen readers skip them (aria-hidden).
  */
 function icon(name, size = 20, strokeWidth = 2) {
   const ns = 'http://www.w3.org/2000/svg';
@@ -182,12 +180,6 @@ function icon(name, size = 20, strokeWidth = 2) {
   svg.setAttribute('stroke-width', strokeWidth);
   svg.setAttribute('aria-hidden', 'true');
   svg.setAttribute('class', 'icon');
-  if (ICON_FILLS[name]) {
-    const fill = document.createElementNS(ns, 'path');
-    fill.setAttribute('d', ICON_FILLS[name]);
-    fill.setAttribute('class', 'fill');
-    svg.append(fill);
-  }
   const path = document.createElementNS(ns, 'path');
   path.setAttribute('d', ICONS[name] || CATEGORY_ICONS[name]);
   svg.append(path);
@@ -241,9 +233,37 @@ function restoreFocus(container) {
   if (el) el.focus();
 }
 
-/** The coloured icon tile used in lists. */
-function categoryTile(category, big) {
-  return h('span', { class: 'tile' + (big ? ' big' : ''), 'data-cat': category }, icon(category, big ? 20 : 18));
+/** The coloured icon tile used in lists and sheets. */
+function categoryTile(category) {
+  return h('span', { class: 'tile', 'data-cat': category, 'aria-hidden': 'true' }, icon(category, 20));
+}
+
+/** The flower, as an SVG (decoration: a label goes with it). */
+function flowerSvg() {
+  const ns = 'http://www.w3.org/2000/svg';
+  const svg = document.createElementNS(ns, 'svg');
+  svg.setAttribute('viewBox', '0 0 24 24');
+  svg.setAttribute('aria-hidden', 'true');
+  const petals = document.createElementNS(ns, 'path');
+  petals.setAttribute('d', FLOWER_PETALS);
+  petals.setAttribute('fill', '#e3172f');
+  const stamen = document.createElementNS(ns, 'path');
+  stamen.setAttribute('d', FLOWER_STAMEN);
+  stamen.setAttribute('class', 'hi');
+  svg.append(petals, stamen);
+  return svg;
+}
+
+/**
+ * The logo. kind: 'word' (flower tile + "sen"), 'big' (larger, Sign In),
+ * 'mark' (the tile only) or 'mark-small' (a smaller tile, New Expense).
+ */
+function logo(kind = 'word') {
+  const mark = h('span', { class: 'logo-mark' }, flowerSvg());
+  if (kind === 'mark' || kind === 'mark-small') {
+    return h('span', { class: 'logo' + (kind === 'mark-small' ? ' small' : ''), role: 'img', 'aria-label': 'Sen Tracker' }, mark);
+  }
+  return h('span', { class: 'logo' + (kind === 'big' ? ' big' : ''), role: 'img', 'aria-label': 'Sen Tracker' }, mark, h('span', { class: 'logo-word', 'aria-hidden': 'true' }, 'sen'));
 }
 
 /** plural(1, 'entry', 'entries') → "1 entry"; plural(3, ...) → "3 entries". */
@@ -261,11 +281,6 @@ function makeId() {
   return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
 }
 
-/** The screen's coloured wash (see .mesh in style.css). */
-function setWash(name) {
-  document.body.dataset.wash = name;
-}
-
 // ===========================================================================
 // 3. Start-up and demo
 // ===========================================================================
@@ -279,13 +294,22 @@ function start() {
   moveOldStorage();
 
   state.period = { type: 'month', value: currentMonth() };
-  state.historyMonth = currentMonth();
+  try {
+    state.theme = localStorage.getItem(THEME_KEY) || 'light';
+    state.currency = localStorage.getItem(CURRENCY_KEY) || 'RM';
+  } catch (err) { /* storage blocked: the defaults */ }
+  applyTheme();
+  // "Automatic": follow the phone when it switches between light and dark.
+  matchMedia('(prefers-color-scheme: dark)').addEventListener('change', applyTheme);
 
-  // Icons in the fixed HTML (tab bar, form rows).
+  // Icons, logos and the flower in the fixed HTML.
   for (const slot of document.querySelectorAll('[data-icon]')) {
-    slot.replaceWith(icon(slot.dataset.icon, Number(slot.dataset.size) || 20, slot.dataset.icon === 'plus' ? 2.6 : 2.1));
+    const svg = icon(slot.dataset.icon, Number(slot.dataset.size) || 20, 2.2);
+    // A slot with its own class (e.g. a sticker's tile) keeps it and holds the icon.
+    if (slot.className) { slot.removeAttribute('data-icon'); slot.append(svg); } else slot.replaceWith(svg);
   }
-  $('amount-error-icon').replaceWith(icon('alert', 18));
+  for (const slot of document.querySelectorAll('[data-logo]')) slot.replaceWith(logo(slot.dataset.logo));
+  for (const slot of document.querySelectorAll('[data-flower]')) slot.append(flowerSvg());
 
   // Tab bar.
   for (const tab of document.querySelectorAll('[data-screen]')) {
@@ -293,9 +317,9 @@ function start() {
   }
 
   setUpForm();
-  $('delete-selected').addEventListener('click', confirmDeleteSelected);
+  $('delete-selected').addEventListener('click', () => confirmDelete([...state.selected]));
   $('demo-button').addEventListener('click', enterDemo);
-  $('signin-see').addEventListener('click', openDeveloperPage);
+  $('signin-see').addEventListener('click', openDeveloperSheet);
 
   // Phones pause timers while the app is in the background, so when it comes
   // back we check the sign-in again. When it goes to the background, we send
@@ -369,7 +393,7 @@ async function enterDemo() {
   state.keys = 'demo';
   state.idToken = 'demo';
   state.user = { email: '', name: 'Demo Visitor', exp: Date.now() / 1000 + 365 * 86400 };
-  state.screen = 'overview';
+  state.screen = 'home';
   showApp();
 }
 
@@ -619,8 +643,10 @@ function clearUserData() {
   clearTimeout(state.expiryTimer);
   Object.assign(state, {
     idToken: null, user: null, demo: false, demoStore: null, expenses: [], hasLoaded: false, offline: false,
-    lastSync: null, pendingDelete: null, selecting: false, form: null, screen: 'overview',
-    keys: undefined, vault: null, storedRows: null, legacyRows: null, flow: null, historyFilter: 'All',
+    lastSync: null, pendingDelete: null, selecting: false, form: null, screen: 'home',
+    keys: undefined, vault: null, storedRows: null, legacyRows: null, flow: null,
+    view: { week: 'all', category: 'All', sort: 'new', searchOn: false, query: '' },
+    period: { type: 'month', value: currentMonth() },
   });
   state.selected.clear();
   state.recentlyEdited.clear();
@@ -978,22 +1004,14 @@ const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 
                 'September', 'October', 'November', 'December'];
 const numberFormat = new Intl.NumberFormat('en-MY', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 
-/** 12.5 → "RM 12.50". */
+/** 12.5 → "RM 12.50" (with the currency symbol chosen in Settings). */
 function rm(amount) {
-  return 'RM ' + numberFormat.format(amount);
+  return state.currency + ' ' + numberFormat.format(amount);
 }
 
 /** 12.5 → "12.50" (for the big amounts, where "RM" is styled separately). */
 function amountNumber(amount) {
   return numberFormat.format(amount);
-}
-
-/**
- * A font size that keeps a big amount on one line: start at `base` pixels
- * and shrink for long numbers, never below 18px.
- */
-function fitSize(text, base, width) {
-  return Math.max(18, Math.min(base, Math.floor(width / (text.length * 0.62)))) + 'px';
 }
 
 /** "5" → "05". */
@@ -1026,10 +1044,10 @@ function currentTime() {
   return pad2(d.getHours()) + ':' + pad2(d.getMinutes());
 }
 
-/** "09:41" → "9:41 am"; "20:15" → "8:15 pm". */
+/** "09:41" → "9:41 AM"; "20:15" → "8:15 PM". */
 function formatTime(time) {
   const [hours, minutes] = time.split(':').map(Number);
-  return ((hours + 11) % 12 + 1) + ':' + pad2(minutes) + (hours < 12 ? ' am' : ' pm');
+  return ((hours + 11) % 12 + 1) + ':' + pad2(minutes) + (hours < 12 ? ' AM' : ' PM');
 }
 
 /** This month as yyyy-mm. */
@@ -1141,14 +1159,13 @@ function periodHasToday(period) {
 }
 
 // ===========================================================================
-// 8. Navigation and Overview
+// 8. Navigation and Home
 // ===========================================================================
 
 /** Shows the sign-in screen with an optional message ('warning', 'error' or 'info'). */
 function showSignIn(message = '', kind = 'info') {
   closeSheet();
   hideToast();
-  setWash(kind === 'warning' || kind === 'error' ? 'amber' : 'signin');
   $('app-screen').hidden = true;
   $('vault-screen').hidden = true;
   $('signin-screen').hidden = false;
@@ -1157,7 +1174,7 @@ function showSignIn(message = '', kind = 'info') {
   setChildren(box);
   box.hidden = !message;
   if (message) {
-    box.className = 'notice ' + (kind === 'error' ? 'notice-red' : kind === 'warning' ? 'notice-amber' : 'notice-plain');
+    box.className = 'note-box' + (kind === 'info' ? ' ok' : '');
     box.setAttribute('role', kind === 'error' ? 'alert' : 'status');
     box.append(icon(kind === 'info' ? 'info' : 'alert', 20), h('span', { class: 'text' }, message));
   }
@@ -1166,12 +1183,12 @@ function showSignIn(message = '', kind = 'info') {
 /**
  * Shows the app for the signed-in user (or the demo): draws the cached
  * entries at once (decrypted with a remembered key, if there is one), then
- * refreshes from the server in the background.
+ * refreshes from the server in the background. If the entries are locked,
+ * the Unlock screen shows instead (passphrase.js).
  */
 async function showApp() {
   $('signin-screen').hidden = true;
   $('vault-screen').hidden = true;
-  $('app-screen').hidden = false;
   if (!state.demo) {
     const cached = loadCache();
     if (state.keys === undefined) state.keys = cached.keys;
@@ -1182,7 +1199,8 @@ async function showApp() {
     state.hasLoaded = state.expenses.length > 0 || Boolean(state.storedRows && state.storedRows.length) || state.lastSync !== null;
     if (state.vault) sendLeftoverDelete();
   }
-  showScreen(state.screen === 'form' ? 'overview' : state.screen);
+  if (isLocked()) startUnlock();
+  else showScreen(state.screen === 'form' ? 'home' : state.screen);
   loadExpenses();
   // Entries that failed only because the sign-in had expired: retry them now.
   for (const e of state.expenses) {
@@ -1191,18 +1209,18 @@ async function showApp() {
 }
 
 /**
- * Shows one screen ('overview', 'history', 'settings' or 'form'), highlights
- * its tab, and closes any message from the screen before ("stays up until
- * you leave the screen").
+ * Shows one screen ('home', 'settings' or 'form'), highlights its tab, and
+ * closes any message from the screen before ("stays up until you leave the
+ * screen").
  */
 function showScreen(name) {
   if (name !== state.screen) hideToast();
-  if (name !== 'history') stopSelecting();
+  if (name !== 'home') stopSelecting();
   if (name !== 'form' && state.screen !== 'form') state.previousScreen = name;
-  if (name !== 'form') delete document.body.dataset.cat;
   state.screen = name;
   $('app-screen').hidden = false;
   $('vault-screen').hidden = true;
+  $('signin-screen').hidden = true;
   for (const section of document.querySelectorAll('#app-main > .screen')) {
     section.hidden = section.id !== 'screen-' + name;
   }
@@ -1212,21 +1230,16 @@ function showScreen(name) {
 }
 
 /**
- * Shows the right bottom bar: the tabs normally, the selection bar in
- * History's edit mode, and nothing on Add or Edit, so there is no second Add
- * button to tap by mistake (the ways out are Save or Back). While locked,
- * Add is dashed: there's nowhere to save yet.
+ * Shows the right bottom bar: the tabs normally, the delete bar while
+ * choosing expenses, and nothing on New or Edit Expense, so there is no
+ * second Add button to tap by mistake (the ways out are Save or Back).
  */
 function updateNav() {
   const onForm = state.screen === 'form';
   $('tabbar').hidden = onForm || state.selecting;
-  $('selectbar').hidden = !state.selecting;
+  $('selectbar').hidden = !state.selecting || onForm;
   $('app-main').classList.toggle('no-nav', onForm);
   $('toast').classList.toggle('no-nav', onForm);
-  const add = $('add-tab');
-  const locked = isLocked();
-  add.disabled = locked;
-  add.setAttribute('aria-label', locked ? 'Add Expense, unavailable until unlocked' : 'Add Expense');
   for (const tab of document.querySelectorAll('.tab')) {
     if (tab.dataset.screen === state.screen) tab.setAttribute('aria-current', 'page');
     else tab.removeAttribute('aria-current');
@@ -1235,6 +1248,10 @@ function updateNav() {
 
 /** Redraws the screen showing now (cheap at this app's size). */
 function renderAll() {
+  if (isLocked()) {
+    if ($('vault-screen').hidden || !state.flow) startUnlock();
+    return;
+  }
   if (!$('app-screen').hidden) {
     updateNav();
     renderScreen(state.screen);
@@ -1243,474 +1260,460 @@ function renderAll() {
 
 /** Draws one screen from state. */
 function renderScreen(name) {
-  if (name === 'overview') renderOverview();
-  if (name === 'history') renderHistory();
+  if (name === 'home') renderHome();
   if (name === 'settings') renderSettings();
   if (name === 'form') setChildren($('form-demo-banner'), demoBanner());
 }
 
-/**
- * The amber notice on top of every screen in the demo, with a way to sign in.
- */
+/** The notice on top of every screen in the demo, with a way to sign in. */
 function demoBanner() {
   if (!state.demo) return null;
-  return h('div', { class: 'notice notice-amber demo-banner screen-banner', role: 'status' },
-    icon('alert', 20),
+  return h('div', { class: 'note-box screen-notice', role: 'status' },
+    icon('info', 20),
     h('span', { class: 'text' }, h('b', null, 'Demo mode.'), ' Sample data, cleared when you leave.'),
     h('button', { type: 'button', class: 'btn btn-primary btn-small', onclick: () => exitDemo('') }, 'Sign In'));
 }
 
-/** "No internet. Showing saved data." with Try Again. Shown on Overview and History. */
+/** "No internet. Showing saved data." with when it was last updated, and Try Again. */
 function offlineBanner() {
   if (!state.offline) return null;
-  return h('div', { class: 'notice notice-amber center screen-banner', role: 'status' },
-    icon('offline', 20),
-    h('span', { class: 'text' }, 'No internet. Showing saved data.'),
-    h('button', { type: 'button', class: 'btn btn-secondary btn-small', onclick: () => loadExpenses() }, 'Try Again'));
-}
-
-/** "Last updated · 8:15 today", from state.lastSync (shown while offline). */
-function lastUpdatedCard() {
-  if (!state.offline) return null;
-  let when = 'Not yet';
+  let when = 'not yet';
   if (state.lastSync) {
     const d = new Date(state.lastSync);
-    const day = toDateText(d) === today() ? 'today' : formatDay(toDateText(d));
-    when = formatTime(pad2(d.getHours()) + ':' + pad2(d.getMinutes())) + ' ' + day;
+    when = formatTime(pad2(d.getHours()) + ':' + pad2(d.getMinutes())) + (toDateText(d) === today() ? ' today' : ', ' + formatDay(toDateText(d)));
   }
-  return h('div', { class: 'card last-updated' }, icon('clock', 18), h('span', { class: 'grow' }, 'Last updated'), h('b', null, when));
+  return h('div', { class: 'note-box screen-notice', role: 'status' },
+    icon('offline', 20),
+    h('span', { class: 'text' }, h('b', null, 'No internet.'), ' Showing saved data from ' + when + '.'),
+    h('button', { type: 'button', class: 'btn btn-outline btn-small', onclick: () => loadExpenses() }, 'Try Again'));
 }
 
-/**
- * Entries saved before encryption that are still readable on the server:
- * a notice with a way to finish encrypting them.
- */
+/** Expenses saved before encryption that are still readable on the server. */
 function legacyBanner() {
   const count = state.expenses.filter((e) => e.legacy).length;
   if (!count || state.demo) return null;
-  return h('div', { class: 'notice notice-amber screen-banner', role: 'status' },
-    icon('lockSmall', 20),
-    h('span', { class: 'text' }, h('b', null, plural(count, 'entry isn\'t', 'entries aren\'t') + ' encrypted yet.'),
-      ' Finish securing them so only you can read them.'),
+  return h('div', { class: 'note-box screen-notice', role: 'status' },
+    icon('lock', 20),
+    h('span', { class: 'text' }, h('b', null, plural(count, 'expense isn’t', 'expenses aren’t') + ' encrypted yet.'), ' Finish so only you can read them.'),
     h('button', { type: 'button', class: 'btn btn-primary btn-small', onclick: () => startSecuring() }, 'Secure Now'));
 }
 
-/** The screen title: a first line, and a second line that fades to peach. */
-function screenTitle(id, first, second) {
-  return h('h1', { class: 'title', id }, first, ' ', h('span', { class: 'sub' }, second));
+// ---------------------------------------------------------------------------
+// Home: the period's total, spending by category, and every expense
+// ---------------------------------------------------------------------------
+
+/** The weeks of a month for Filter and Sort: [first day, last day] pairs. */
+function monthWeeks(month) {
+  const end = daysInMonth(month);
+  const weeks = [[1, 7], [8, 14], [15, 21], [22, 28]];
+  if (end > 28) weeks.push([29, end]);
+  return weeks;
+}
+const ORDINALS = ['1st', '2nd', '3rd', '4th', '5th'];
+const SORTS = [['new', 'Newest first'], ['old', 'Oldest first'], ['high', 'Highest amount'], ['low', 'Lowest amount']];
+
+/** How many filters differ from the defaults (shown as a badge on the filter button). */
+function activeFilters() {
+  const v = state.view;
+  return (v.week !== 'all' ? 1 : 0) + (v.category !== 'All' ? 1 : 0) + (v.sort !== 'new' ? 1 : 0);
+}
+
+/** The expenses Home lists: the period, then week, category and search. */
+function shownExpenses() {
+  const v = state.view;
+  const period = state.period;
+  let list = state.expenses.filter((e) => inPeriod(e.date, period));
+  if (v.week !== 'all' && period.type === 'month') {
+    const [a, b] = monthWeeks(period.value)[v.week] || [1, 31];
+    list = list.filter((e) => { const d = Number(e.date.slice(8)); return d >= a && d <= b; });
+  }
+  if (v.category !== 'All') list = list.filter((e) => e.category === v.category);
+  const q = v.searchOn ? v.query.trim().toLowerCase() : '';
+  if (q) list = list.filter((e) => (e.note || '').toLowerCase().includes(q) || catLabel(e.category).toLowerCase().includes(q));
+  return list;
+}
+
+/** "in November", "in November 2025", "on 21 November 2026" or "in 2026". */
+function periodWords(period) {
+  if (period.type === 'day') { const d = parseDate(period.value); return 'on ' + d.getDate() + ' ' + MONTHS[d.getMonth()] + ' ' + d.getFullYear(); }
+  if (period.type === 'year') return 'in ' + period.value;
+  return 'in ' + formatMonthShort(period.value);
+}
+
+/** A big total's font size, so long amounts still fit on one line. */
+function totalSize(text, big) {
+  const n = text.length;
+  return (n <= 9 ? big : n <= 12 ? Math.round(big * 0.78) : n <= 15 ? Math.round(big * 0.62) : Math.round(big * 0.5)) + 'px';
 }
 
 /**
- * Draws Overview for state.period (a day, month or year): the total with
- * averages, Today and Add Expense, the "This Week" ovals, a card comparing
- * the period with the one before, spending by category, recent entries,
- * and Download Statement. Also its locked, loading, new-user, empty and
- * offline states. Everything is calculated on the phone, from entries
- * decrypted on the phone.
+ * Draws Home: the top bar (logo, Search, Filter and Sort; or the search box;
+ * or the selection bar), the total for the period, a bar showing each
+ * category's share, then the expenses grouped by day. Also the loading,
+ * empty, offline and demo states.
  */
-function renderOverview() {
-  const screen = $('screen-overview');
-  const period = state.period;
+function renderHome() {
+  const screen = $('screen-home');
+  const v = state.view;
   const all = state.expenses;
-  const entries = all.filter((e) => inPeriod(e.date, period));
+  const inPeriodList = all.filter((e) => inPeriod(e.date, state.period));
+  const list = shownExpenses();
 
-  if (isLocked()) {
-    setWash('vault');
-    setChildren(screen, h('div', { class: 'screen-head' }, screenTitle('overview-title', 'Overview', 'Locked')),
-      h('div', { class: 'screen-body' }, lockPanel('overview')));
-    return;
+  // Top bar
+  let top;
+  if (state.selecting) {
+    const choosable = list.filter((e) => !e.status);
+    const allChosen = choosable.length > 0 && choosable.every((e) => state.selected.has(e.id));
+    top = h('div', { class: 'select-top' },
+      h('button', { type: 'button', class: 'round-btn', 'aria-label': 'Cancel selection', onclick: stopSelecting }, icon('close', 18, 2.4)),
+      h('span', { class: 'count', role: 'status' }, state.selected.size + ' Selected'),
+      h('button', {
+        type: 'button', class: 'round-btn', 'aria-label': allChosen ? 'Select none' : 'Select all', 'aria-pressed': String(allChosen),
+        onclick: () => toggleSelectAll(choosable, allChosen),
+      }, icon('checkAll', 22, 2.2)));
+  } else if (v.searchOn) {
+    const input = h('input', { id: 'search-input', type: 'search', inputmode: 'search', enterkeyhint: 'search', 'aria-label': 'Search expenses', placeholder: 'Search notes or categories', value: v.query });
+    input.addEventListener('input', () => { v.query = input.value; keepFocus('search'); renderHome(); });
+    input.dataset.key = 'search';
+    top = h('div', { class: 'search-box' }, icon('search', 20, 2.2), input,
+      h('button', { type: 'button', class: 'round-btn small', 'aria-label': 'Close search', onclick: () => { v.searchOn = false; v.query = ''; renderHome(); } }, icon('close', 16, 2.6)));
+  } else {
+    const n = activeFilters();
+    top = [logo(),
+      h('span', { class: 'tools' },
+        h('button', { type: 'button', 'aria-label': 'Search expenses', onclick: () => { v.searchOn = true; keepFocus('search'); renderHome(); } }, icon('search', 20, 2.2)),
+        h('span', { class: 'sep', 'aria-hidden': 'true' }),
+        h('button', { type: 'button', 'aria-haspopup': 'dialog', 'aria-label': 'Filter and sort' + (n ? ', ' + plural(n, 'filter', 'filters') + ' on' : ''), onclick: () => openFilterSheet() },
+          icon('filter', 20, 2.2), n ? h('span', { class: 'badge', 'aria-hidden': 'true' }, n) : null))];
   }
-  setWash(state.demo ? 'amber' : !all.length && state.hasLoaded ? 'new' : 'overview');
+  const head = h('div', { class: 'home-top' }, top);
 
-  const head = h('div', { class: 'screen-head' },
-    screenTitle('overview-title', 'Overview', periodShort(period)),
-    h('button', {
-      type: 'button', class: 'btn btn-secondary btn-medium', 'aria-haspopup': 'dialog',
-      'aria-label': 'Choose period. Showing ' + periodLabel(period),
-      onclick: () => openPeriodSheet({ types: ['day', 'month', 'year'], value: period, onChoose: setOverviewPeriod }),
-    }, icon('calendar', 20), 'Period'));
-
-  // Loading: placeholder shapes in the same layout as the real cards, so
-  // nothing jumps when the data arrives.
   if (!state.hasLoaded) {
-    setChildren(screen, head, demoBanner(), h('div', { class: 'screen-body', 'aria-busy': 'true' },
-      h('p', { class: 'visually-hidden', role: 'status' }, 'Loading your spending'),
-      h('div', { class: 'skeleton', style: 'height:200px', 'aria-hidden': 'true' }),
-      h('div', { class: 'duo', 'aria-hidden': 'true' }, h('div', { class: 'skeleton', style: 'height:140px' }), h('div', { class: 'skeleton', style: 'height:140px' })),
-      h('div', { class: 'skeleton', style: 'height:230px', 'aria-hidden': 'true' })));
+    setChildren(screen, head, demoBanner(),
+      h('p', { class: 'visually-hidden', role: 'status' }, 'Loading your expenses'),
+      h('div', { class: 'total' }, h('div', { class: 'skeleton', style: 'height:80px;margin:0', 'aria-hidden': 'true' })),
+      h('div', { style: 'height:20px' }),
+      h('div', { class: 'skeleton', style: 'height:60px', 'aria-hidden': 'true' }),
+      h('div', { class: 'skeleton', style: 'height:220px', 'aria-hidden': 'true' }));
     return;
   }
 
-  // New user: nothing added yet.
-  if (!all.length) {
-    setChildren(screen, head, demoBanner(), offlineBanner(), legacyBanner(), h('div', { class: 'screen-body' },
-      h('div', { class: 'card empty-card' },
-        h('div', { class: 'ghost-bars', 'aria-hidden': 'true' }, [38, 62, 30, 80, 46, 100, 54].map((p) => h('span', { style: 'height:' + p + '%' }))),
-        h('h2', null, 'Your Overview', h('span', { class: 'sub' }, 'Starts Here.')),
-        h('p', { class: 'help' }, 'Add your first expense to see charts.'),
-        h('button', { type: 'button', class: 'btn btn-primary btn-block', onclick: openAddForm }, icon('plus', 20, 2.6), 'Add Expense'))));
-    return;
+  // The total and the share bar follow the period (and category filter),
+  // not the search, so the numbers don't jump while typing.
+  const totalList = v.category === 'All' ? inPeriodList : inPeriodList.filter((e) => e.category === v.category);
+  const total = sumAmounts(totalList);
+  const number = amountNumber(total);
+  const totalBlock = h('div', { class: 'total' },
+    h('h1', { id: 'home-title' }, 'Spent ' + periodWords(state.period) + (v.category !== 'All' ? ' on ' + catLabel(v.category) : '')),
+    h('span', { class: 'amt' }, h('span', { class: 'cur' }, state.currency),
+      h('span', { class: 'num', style: 'font-size:' + totalSize(number, 52) }, number)));
+
+  const shares = CATEGORIES
+    .map((name) => ({ name, amount: sumAmounts(totalList.filter((e) => e.category === name)) }))
+    .filter((s) => s.amount > 0)
+    .sort((a, b) => b.amount - a.amount);
+  const shareBlock = shares.length ? h('div', { class: 'share' },
+    h('div', { class: 'share-bar', 'aria-hidden': 'true' }, h('div', { class: 'bars' },
+      shares.map((s) => h('span', { 'data-cat': s.name, style: 'flex:' + s.amount })))),
+    h('ul', { class: 'legend', 'aria-label': 'Spending by category' },
+      shares.map((s) => h('li', { 'data-cat': s.name }, h('span', { class: 'sw', 'aria-hidden': 'true' }), catLabel(s.name),
+        ' ', h('span', { class: 'p' }, Math.round((s.amount / total) * 100) + '%'))))) : null;
+
+  let body;
+  if (!list.length) {
+    const q = v.searchOn && v.query.trim();
+    const filtered = v.week !== 'all' || v.category !== 'All';
+    const title = q ? 'No Matches' : filtered ? 'Nothing Here' : !all.length ? 'No Expenses Yet' : 'No Expenses';
+    const words = q ? 'No expenses match “' + v.query.trim() + '”.' :
+      v.week !== 'all' ? 'Nothing spent in the ' + ORDINALS[v.week] + ' week.' :
+      v.category !== 'All' ? 'No ' + catLabel(v.category) + ' expenses ' + periodWords(state.period) + '.' :
+      !all.length ? 'Your first expense will show up here.' : 'Nothing was added ' + periodWords(state.period) + '.';
+    body = h('div', { class: 'empty-card', style: 'margin-top:' + (shareBlock ? '24px' : '20px') },
+      h('span', { class: 'ic', 'aria-hidden': 'true' }, icon('receipt', 24)),
+      h('h2', null, title), h('p', null, words),
+      !q && !filtered ? h('button', { type: 'button', class: 'btn btn-primary btn-small', onclick: openAddForm }, icon('plus', 18, 2.4), 'Add Expense') :
+      filtered ? h('button', { type: 'button', class: 'btn btn-outline btn-small', onclick: () => { resetFilters(); renderHome(); } }, 'Show All Expenses') : null);
+  } else {
+    body = [h('div', { style: 'height:10px' }), groupsFor(list).map((g) => h('section', { 'aria-label': g.label },
+      h('div', { class: 'day-head' },
+        h('h2', null, g.isToday ? h('span', { class: 'today' }, 'Today') : null, g.label),
+        h('span', { class: 'sum' }, rm(sumAmounts(g.items)))),
+      h('ul', { class: 'rows' }, g.items.map((e) => h('li', null, expenseRow(e, g.withDay))))))];
   }
 
-  // A period with no entries: no empty chart, just the words and a way back.
-  if (!entries.length) {
-    const name = period.type === 'day' ? formatDay(period.value) : period.type === 'year' ? period.value : formatMonthShort(period.value);
-    setChildren(screen, head, demoBanner(), offlineBanner(), h('div', { class: 'screen-body' },
-      h('div', { class: 'card empty-card' },
-        h('h2', null, 'No Spending', h('span', { class: 'sub' }, (period.type === 'day' ? 'on ' : 'in ') + name + '.')),
-        h('p', { class: 'help' }, 'Nothing was added ' + (period.type === 'day' ? 'on ' : 'for ') + name + '.'),
-        periodHasToday(period) ? null : h('button', {
-          type: 'button', class: 'btn btn-secondary btn-block',
-          onclick: () => setOverviewPeriod(currentPeriod(period.type)),
-        }, 'Go to This ' + (period.type === 'day' ? 'Day' : period.type === 'year' ? 'Year' : 'Month')))));
-    return;
-  }
-
-  setChildren(screen, head, demoBanner(), offlineBanner(), legacyBanner(), h('div', { class: 'screen-body' },
-    overviewHero(entries), overviewDuo(), overviewWeek(), overviewPeriodCard(entries), overviewCategories(entries),
-    overviewRecent(entries),
-    h('button', { type: 'button', class: 'btn btn-secondary btn-block statement-button', onclick: () => openStatementSheet(statementMonthFor(period)) },
-      icon('download', 18), 'Download Statement'),
-    lastUpdatedCard()));
+  setChildren(screen, head, demoBanner(), offlineBanner(), legacyBanner(), totalBlock, shareBlock, body);
   restoreFocus(screen);
 }
 
-/** Sets Overview's period (from the Choose Period pop-up) and redraws. */
-function setOverviewPeriod(period) {
-  state.period = period;
-  state.weekDay = null;
-  renderOverview();
+/**
+ * Groups the listed expenses for Home: by day (newest or oldest first), or
+ * one group sorted by amount.
+ */
+function groupsFor(list) {
+  const sort = state.view.sort;
+  if (sort === 'high' || sort === 'low') {
+    const items = list.slice().sort((a, b) => (sort === 'high' ? b.amount - a.amount : a.amount - b.amount));
+    return [{ label: sort === 'high' ? 'Highest Amount First' : 'Lowest Amount First', items, withDay: true }];
+  }
+  const ordered = list.slice();
+  if (sort === 'old') ordered.reverse();
+  const days = [...new Set(ordered.map((e) => e.date))];
+  return days.map((day) => ({ label: dayHeading(day), isToday: day === today(), items: ordered.filter((e) => e.date === day) }));
 }
 
-/** The average per day with spending (one RM 52 entry shows RM 52.00, not RM 52 ÷ 30). */
-function dailyAverage(entries) {
-  const days = new Set(entries.map((e) => e.date)).size;
-  return days ? sumAmounts(entries) / days : 0;
+/** "Saturday, 21 Nov" (with the year if it isn't this year). */
+function dayHeading(date) {
+  const d = parseDate(date);
+  return WEEKDAYS[d.getDay()] + ', ' + d.getDate() + ' ' + MONTHS[d.getMonth()].slice(0, 3) + (d.getFullYear() !== new Date().getFullYear() ? ' ' + d.getFullYear() : '');
 }
 
 /**
- * The big card: the period's total in dotted numerals, a ruler showing how
- * far through the month you are, and the average and number of entries.
+ * One expense on Home. Tap it for its details; press and hold (or right-click)
+ * to start choosing several. While saving it says so; if saving failed it
+ * says "Couldn't save" and tapping it offers Try Again.
  */
-function overviewHero(entries) {
-  const period = state.period;
-  const total = sumAmounts(entries);
-  const isNow = periodHasToday(period);
-  const label = period.type === 'day' ? (isNow ? 'Spent Today' : 'Spent on ' + formatDay(period.value)) :
-    period.type === 'year' ? (isNow ? 'Spent This Year' : 'Spent in ' + period.value) :
-    isNow ? 'Spent This Month' : 'Spent in ' + MONTHS[Number(period.value.slice(5)) - 1];
-
-  const pills = [];
-  if (period.type === 'month') {
-    pills.push(['Daily Average', rm(dailyAverage(entries))]);
-  } else if (period.type === 'year') {
-    const months = new Set(entries.map((e) => e.date.slice(0, 7))).size;
-    pills.push(['Monthly Average', rm(total / months)]);
-  } else {
-    pills.push(['Largest', rm(Math.max(...entries.map((e) => e.amount)))]);
-  }
-
-  let ruler = null;
-  if (period.type === 'month' && isNow) {
-    const days = daysInMonth(period.value);
-    const day = parseDate(today()).getDate();
-    ruler = h('div', null,
-      h('div', { class: 'ruler', 'aria-hidden': 'true' }, Array.from({ length: days }, (_, i) => {
-        const d = i + 1;
-        return h('span', { class: (d === day ? 'now' : d > day ? 'later' : '') + (d % 7 === 1 && d !== day ? ' week' : '') });
-      })),
-      h('p', { class: 'ruler-words' }, h('b', null, 'Day ' + day + ' of ' + days),
-        h('span', null, days - day === 0 ? 'Last day' : plural(days - day, 'day', 'days') + ' left')));
-  }
-
-  const number = amountNumber(total);
-  return h('section', { class: 'hero', 'aria-label': label },
-    h('div', null,
-      h('p', { class: 'hero-label' }, label),
-      h('p', { class: 'hero-amount' }, h('span', { class: 'cur' }, 'RM'),
-        h('span', { class: 'num dots', style: 'font-size:' + fitSize(number, 44, 276) }, number))),
-    ruler,
-    h('div', { class: 'hero-pills' },
-      pills.map(([k, v]) => h('span', { class: 'hero-pill' }, k, ' ', h('b', null, v))),
-      h('span', { class: 'hero-pill' }, h('b', null, entries.length), entries.length === 1 ? ' entry' : ' entries')));
-}
-
-/** "Today" with its total, beside the big Add Expense tile. Only when the period includes today. */
-function overviewDuo() {
-  const period = state.period;
-  if (period.type === 'day' || !periodHasToday(period)) return null;
-  const todays = state.expenses.filter((e) => e.date === today());
-  const number = amountNumber(sumAmounts(todays));
-  return h('div', { class: 'duo' },
-    h('div', { class: 'today-tile' },
-      h('span', { class: 'k' }, 'Today'),
-      h('span', { class: 'amt' }, h('span', { class: 'cur' }, 'RM'), h('span', { class: 'num dots', style: 'font-size:' + fitSize(number, 30, 96) }, number)),
-      h('span', { class: 'n' }, plural(todays.length, 'entry', 'entries'))),
-    h('button', { type: 'button', class: 'add-tile', onclick: openAddForm },
-      h('span', { class: 'plus' }, icon('plus', 24, 2.6)),
-      h('span', { class: 'words' }, 'Add', h('br'), 'Expense')));
-}
-
-/** {'2026-11-21': 46.3, ...}: the total for each day that has entries. */
-function totalsByDay(entries) {
-  const sen = {};
-  for (const e of entries) sen[e.date] = (sen[e.date] || 0) + Math.round(e.amount * 100);
-  for (const day of Object.keys(sen)) sen[day] /= 100;
-  return sen;
+function expenseRow(e, withDay) {
+  const status = e.status;
+  const when = withDay ? formatDay(e.date) : (e.time ? formatTime(e.time) : formatDay(e.date));
+  const second = status === 'saving' ? h('span', { class: 'row-sub', role: 'status' }, 'Saving…') :
+    status === 'failed' ? h('span', { class: 'row-sub is-failed', role: 'alert' }, 'Couldn’t save · Tap to try again') :
+    h('span', { class: 'row-sub' }, when + (e.note ? ' · ' + e.note : ''));
+  const on = state.selected.has(e.id);
+  const button = h('button', {
+    type: 'button', class: 'row', 'data-key': 'row-' + e.id,
+    'aria-haspopup': state.selecting ? null : 'dialog',
+    'aria-pressed': state.selecting ? String(on) : null,
+    disabled: state.selecting && Boolean(status),
+    'aria-label': catLabel(e.category) + ', ' + (e.note ? e.note + ', ' : '') + rm(e.amount) + ', ' + whenLabel(e.date, e.time) +
+      (e.hasReceipt ? ', has receipt' : '') + (status === 'failed' ? ', not saved' : ''),
+  },
+  state.selecting ? h('span', { class: 'check', 'aria-hidden': 'true' }, on ? icon('check', 14, 3.4) : null) : null,
+  categoryTile(e.category),
+  h('span', { class: 'row-main' },
+    h('span', { class: 'row-title' }, catLabel(e.category), e.hasReceipt ? icon('camera', 15) : null),
+    second,
+    state.recentlyEdited.has(e.id) ? h('span', { class: 'tag' }, 'Edited just now') : null),
+  h('span', { class: 'row-amount' }, rm(e.amount)));
+  wireLongPress(button, e);
+  return button;
 }
 
 /**
- * "This Week": seven days, Monday to Sunday. Each day's spending is a
- * glowing oval as tall as the amount; a dashed line marks the daily
- * average. Tap a day to see its total underneath. Days still to come are
- * dashed outlines. Shown for a month (the week of today, or the month's
- * last week) or a day.
+ * Tap: details (or, while choosing, tick it). Press and hold for about half a
+ * second, or right-click: start choosing several, with this one ticked.
  */
-function overviewWeek() {
-  const period = state.period;
-  if (period.type === 'year') return null;
-  const focus = period.type === 'day' ? period.value :
-    periodHasToday(period) ? today() : period.value + '-' + pad2(daysInMonth(period.value));
-  const chosen = state.weekDay || focus;
-  const monday = addDays(chosen, -((parseDate(chosen).getDay() + 6) % 7));
-  const days = Array.from({ length: 7 }, (_, i) => addDays(monday, i));
-  const byDay = totalsByDay(state.expenses.filter((e) => e.date >= days[0] && e.date <= days[6]));
-  const average = dailyAverage(state.expenses.filter((e) => e.date.startsWith(chosen.slice(0, 7))));
-  const max = Math.max(average, ...days.map((d) => byDay[d] || 0));
-  const px = (amount) => (max > 0 ? Math.round((amount / max) * 100) : 0);
-
-  const cells = days.map((day) => {
-    const d = parseDate(day);
-    const wd = WEEKDAYS[d.getDay()].slice(0, 3);
-    if (day > today()) {
-      return h('div', { class: 'day future', 'aria-hidden': 'true' }, h('span', { class: 'track' }), h('span', { class: 'wd' }, wd), h('span', { class: 'n' }, d.getDate()));
-    }
-    const total = byDay[day] || 0;
-    return h('button', {
-      type: 'button', class: 'day', 'aria-pressed': String(day === chosen), 'data-key': 'day-' + day,
-      'aria-label': WEEKDAYS[d.getDay()] + ' ' + d.getDate() + ' ' + MONTHS[d.getMonth()] + ', ' + rm(total),
-      onclick: () => { state.weekDay = day; keepFocus('day-' + day); renderOverview(); },
-    },
-    h('span', { class: 'track' },
-      average > 0 ? h('span', { class: 'avg', 'aria-hidden': 'true', style: 'bottom:' + px(average) + 'px' }) : null,
-      total > 0 ? h('span', { class: 'oval', style: 'height:' + Math.max(20, px(total)) + 'px' }) : null),
-    h('span', { class: 'wd' }, wd),
-    h('span', { class: 'n' }, d.getDate()));
+function wireLongPress(button, e) {
+  let timer = null;
+  let startY = null;
+  let fired = false;
+  const cancel = () => { clearTimeout(timer); startY = null; };
+  button.addEventListener('pointerdown', (ev) => {
+    if (state.selecting || e.status) return;
+    fired = false;
+    startY = ev.clientY;
+    timer = setTimeout(() => { fired = true; try { navigator.vibrate && navigator.vibrate(12); } catch (x) { /* no vibration */ } startSelecting(e.id); }, 480);
   });
-
-  const first = parseDate(days[0]);
-  const last = parseDate(days[6]);
-  const range = first.getMonth() === last.getMonth()
-    ? first.getDate() + ' to ' + last.getDate() + ' ' + MONTHS[last.getMonth()].slice(0, 3)
-    : first.getDate() + ' ' + MONTHS[first.getMonth()].slice(0, 3) + ' to ' + last.getDate() + ' ' + MONTHS[last.getMonth()].slice(0, 3);
-
-  return h('section', { class: 'card week-card', 'aria-labelledby': 'week-title' },
-    h('div', { class: 'card-head' }, h('h2', { class: 'section-title', id: 'week-title' }, 'This Week'), h('span', { class: 'caption' }, range)),
-    h('div', { class: 'week-days' }, cells),
-    h('div', { class: 'inset week-foot', role: 'status' },
-      h('span', { style: 'min-width:0' },
-        h('span', { class: 'day-name' }, formatDayLong(chosen)),
-        average > 0 ? h('span', { class: 'avg-line' }, h('i', { 'aria-hidden': 'true' }), 'Daily Average ' + rm(average)) : null),
-      h('span', { class: 'amount' }, rm(byDay[chosen] || 0))));
-}
-
-/**
- * "This Month" (or This Year / the day): two bars comparing the period with
- * the one before, a sentence saying how far along it is, a coloured label
- * (green less, grey same, red more), and the biggest day.
- */
-function overviewPeriodCard(entries) {
-  const period = state.period;
-  const isNow = periodHasToday(period);
-  const total = sumAmounts(entries);
-  const before = previousPeriod(period);
-  const beforeTotal = sumAmounts(state.expenses.filter((e) => inPeriod(e.date, before)));
-
-  let title; let range = ''; let nowName; let beforeName; let left = 0;
-  if (period.type === 'month') {
-    const m = Number(period.value.slice(5)) - 1;
-    title = isNow ? 'This Month' : MONTHS[m];
-    range = '1 to ' + (isNow ? parseDate(today()).getDate() : daysInMonth(period.value)) + ' ' + MONTHS[m].slice(0, 3);
-    nowName = MONTHS[m];
-    beforeName = MONTHS[Number(before.value.slice(5)) - 1];
-    if (isNow) left = daysInMonth(period.value) - parseDate(today()).getDate();
-  } else if (period.type === 'year') {
-    title = isNow ? 'This Year' : period.value;
-    range = 'Jan to ' + (isNow ? MONTHS[new Date().getMonth()].slice(0, 3) : 'Dec');
-    nowName = period.value;
-    beforeName = before.value;
-  } else {
-    title = isNow ? 'Today' : formatDayLong(period.value);
-    nowName = isNow ? 'Today' : formatDay(period.value);
-    beforeName = before.value === addDays(today(), -1) ? 'Yesterday' : formatDay(before.value);
-  }
-
-  const widest = Math.max(total, beforeTotal);
-  const bar = (amount, cls) => h('span', { class: 'bar-track' + (cls ? ' ' + cls : ''), 'aria-hidden': 'true' },
-    h('span', { style: 'width:' + (widest ? Math.max(2, Math.round((amount / widest) * 100)) : 0) + '%' }));
-
-  const rows = [h('div', { class: 'compare-row' },
-    h('span', { class: 'top' }, h('span', { class: 'k' }, nowName + (isNow && period.type !== 'day' ? ' So Far' : '')), h('span', { class: 'v' }, rm(total))),
-    bar(total))];
-  let words = null;
-  let pill = null;
-  if (beforeTotal > 0) {
-    rows.push(h('div', { class: 'compare-row' },
-      h('span', { class: 'top' }, h('span', { class: 'k' }, beforeName), h('span', { class: 'v' }, rm(beforeTotal))),
-      bar(beforeTotal, 'before')));
-    const pct = Math.round((total / beforeTotal) * 100);
-    words = h('p', { class: 'compare-words' }, nowName + (isNow ? ' is at ' : ' was '), h('b', null, pct + '%'),
-      ' of ' + beforeName + "'s total" + (left ? ', with ' + plural(left, 'day', 'days') + ' left.' : '.'));
-    const diff = Math.round((total - beforeTotal) * 100) / 100;
-    const kind = diff < 0 ? 'less' : diff > 0 ? 'more' : 'same';
-    pill = h('span', { class: 'change-pill is-' + kind },
-      icon(kind === 'less' ? 'arrowDown' : kind === 'more' ? 'arrowUp' : 'equals', 16, 2.4),
-      h('span', null, kind === 'same' ? 'The same as ' + beforeName : rm(Math.abs(diff)) + ' ' + kind + ' than ' + beforeName));
-  }
-
-  let biggest = null;
-  if (period.type !== 'day') {
-    const byDay = totalsByDay(entries);
-    const days = Object.keys(byDay);
-    if (days.length > 1) {
-      const top = days.reduce((a, b) => (byDay[b] > byDay[a] ? b : a));
-      biggest = h('span', { class: 'fact' }, 'Biggest day ', h('b', null, rm(byDay[top])), ' on ' + formatDay(top).replace(',', ''));
+  button.addEventListener('pointermove', (ev) => { if (startY !== null && Math.abs(ev.clientY - startY) > 8) cancel(); });
+  for (const type of ['pointerup', 'pointerleave', 'pointercancel']) button.addEventListener(type, cancel);
+  button.addEventListener('contextmenu', (ev) => { ev.preventDefault(); if (!state.selecting && !e.status) { fired = true; startSelecting(e.id); } });
+  button.addEventListener('click', () => {
+    if (fired) { fired = false; return; }
+    if (state.selecting) {
+      if (state.selected.has(e.id)) state.selected.delete(e.id); else state.selected.add(e.id);
+      keepFocus('row-' + e.id);
+      renderHome();
+      updateSelectBar();
+    } else if (e.status === 'failed') {
+      openFailedSheet(e);
+    } else if (!e.status) {
+      openDetailsSheet(e.id);
     }
-  }
-
-  return h('section', { class: 'card', style: 'padding:18px 10px 6px;display:flex;flex-direction:column;gap:6px', 'aria-labelledby': 'period-card-title' },
-    h('div', { class: 'card-head' }, h('h2', { class: 'section-title', id: 'period-card-title' }, title), range ? h('span', { class: 'caption' }, range) : null),
-    h('div', { class: 'compare' }, rows, words),
-    pill || biggest ? h('div', { class: 'inset facts' }, pill, biggest) : null);
+  });
 }
 
+/** Puts Filter and Sort back to the defaults. */
+function resetFilters() {
+  Object.assign(state.view, { week: 'all', category: 'All', sort: 'new' });
+}
+
+/** Sets Home's period and redraws. A week filter only applies to a month. */
+function setPeriod(period) {
+  state.period = period;
+  if (period.type !== 'month') state.view.week = 'all';
+  renderHome();
+}
+
+// ===========================================================================
+// 9. Pop-ups for Home: details, filter and sort, choose period
+// ===========================================================================
+
 /**
- * "Where It Went": every category with spending as a glowing tile, biggest
- * first (the largest one tall, with its share in dotted numerals). Each
- * shows its name, share and amount, so nothing depends on colour alone.
+ * An expense's details: its note, date, amount, time, note and category,
+ * the receipt if there is one, and Delete, Edit and Select Multiple.
  */
-function overviewCategories(entries) {
-  const total = sumAmounts(entries);
-  const rows = CATEGORIES
-    .map((name) => {
-      const own = entries.filter((e) => e.category === name);
-      return { name, amount: sumAmounts(own), count: own.length };
-    })
-    .filter((row) => row.amount > 0)
-    .sort((a, b) => b.amount - a.amount);
-  const pct = (amount) => Math.round((amount / total) * 100) + '%';
-
-  const tile = (row, first) => h('div', { class: 'cat-tile' + (first ? ' is-first' : ''), 'data-cat': row.name },
-    h('span', { class: 'top' },
-      h('span', { class: 'ic plate' }, icon(row.name, 18)),
-      first ? null : h('span', { class: 'pct-badge plate' }, pct(row.amount))),
-    first
-      ? h('span', { class: 'info plate' }, h('span', { class: 'name' }, row.name), h('span', { class: 'big dots' }, pct(row.amount)),
-        h('span', { class: 'amt' }, rm(row.amount)), h('span', { class: 'n' }, plural(row.count, 'entry', 'entries')))
-      : h('span', { class: 'info plate' }, h('span', { class: 'name' }, row.name),
-        h('span', { class: 'amt' }, rm(row.amount) + ' · ' + plural(row.count, 'entry', 'entries'))));
-
-  let top;
-  if (rows.length >= 3) top = h('div', { class: 'cat-top' }, tile(rows[0], true), tile(rows[1]), tile(rows[2]));
-  else if (rows.length === 2) top = h('div', { class: 'cat-top two' }, tile(rows[0]), tile(rows[1]));
-  else top = h('div', { class: 'cat-rest' }, h('div', { style: 'grid-column:span 2;display:grid' }, tile(rows[0])));
-
-  return h('section', { 'aria-labelledby': 'cat-title', style: 'display:flex;flex-direction:column;gap:10px' },
-    h('h2', { class: 'block-title', id: 'cat-title' }, 'Where It Went', h('span', { class: 'sub' }, 'By Category')),
-    top,
-    rows.length > 3 ? h('div', { class: 'cat-rest' }, rows.slice(3).map((row) => tile(row))) : null);
+function openDetailsSheet(id) {
+  const e = findExpense(id);
+  if (!e) return;
+  const d = parseDate(e.date);
+  const longDate = WEEKDAYS[d.getDay()] + ', ' + d.getDate() + ' ' + MONTHS[d.getMonth()] + ' ' + d.getFullYear();
+  fillSheet({ kind: 'sheet' },
+    h('div', { class: 'sheet-head' },
+      h('div', { class: 't' }, categoryTile(e.category),
+        h('div', { style: 'min-width:0' }, h('h2', { class: 'sheet-title', id: 'sheet-title' }, e.note || catLabel(e.category)),
+          h('p', { class: 'field-help' }, longDate))),
+      closeButton()),
+    h('p', { class: 'detail-amt' }, h('span', { class: 'cur' }, state.currency), h('span', { class: 'num', style: 'font-size:' + totalSize(amountNumber(e.amount), 44) }, amountNumber(e.amount))),
+    h('div', { class: 'kv-card' },
+      h('div', { class: 'kv' }, h('span', { class: 'k' }, 'Time'), h('span', { class: 'v' }, e.time ? formatTime(e.time) : '—')),
+      h('div', { class: 'kv' }, h('span', { class: 'k' }, 'Note'), h('span', { class: 'v' }, e.note || '—')),
+      h('div', { class: 'kv' }, h('span', { class: 'k' }, 'Category'), h('span', { class: 'v' }, catLabel(e.category))),
+      e.hasReceipt ? h('div', { class: 'kv', style: 'align-items:center;padding:6px 0' }, h('span', { class: 'k' }, 'Receipt'),
+        h('button', { type: 'button', class: 'link ink', onclick: () => viewReceipt(e.id) }, 'View Photo')) : null),
+    h('div', { class: 'sheet-actions' },
+      h('button', { type: 'button', class: 'btn btn-danger-outline', onclick: () => confirmDelete([e.id]) }, 'Delete'),
+      h('button', { type: 'button', class: 'btn btn-primary', onclick: () => { closeSheet(); openEditForm(e.id); } }, 'Edit')),
+    h('button', { type: 'button', class: 'link ink', style: 'align-self:center', onclick: () => { closeSheet(); startSelecting(e.id); } }, 'Select Multiple'));
+  openSheet();
 }
 
-/** "Recent": the latest five entries in the period, with See All. */
-function overviewRecent(entries) {
-  const month = statementMonthFor(state.period);
-  return h('section', { class: 'card recent', 'aria-labelledby': 'recent-title' },
-    h('div', { class: 'card-head' },
-      h('h2', { class: 'section-title', id: 'recent-title' }, 'Recent'),
-      h('button', { type: 'button', class: 'link-button pink', onclick: () => { state.historyMonth = month; state.historyFilter = 'All'; showScreen('history'); } }, 'See All')),
-    h('ul', { class: 'rows' },
-      entries.slice(0, 5).map((e) => h('li', { class: 'row' },
-        categoryTile(e.category, true),
-        h('span', { class: 'row-main' }, h('span', { class: 'row-title' }, e.category),
-          h('span', { class: 'row-note' }, e.note || formatDay(e.date))),
-        h('span', { class: 'row-amount' }, rm(e.amount))))));
+/** An expense that didn't save: why, and Try Again or Delete. */
+function openFailedSheet(e) {
+  fillSheet({ kind: 'dialog' },
+    sheetHead('Couldn’t Save This Expense', e.error || 'It’s kept on this phone until it saves.'),
+    h('div', { class: 'sheet-actions' },
+      h('button', { type: 'button', class: 'btn btn-danger-outline', onclick: () => { closeSheet(); deleteWithUndo([e.id], 'Expense deleted'); } }, 'Delete'),
+      h('button', { type: 'button', class: 'btn btn-primary', onclick: () => { closeSheet(); saveExpense(e.id); } }, 'Try Again')));
+  openSheet();
 }
-
-/** The month a statement or History should open on for a period. */
-function statementMonthFor(period) {
-  if (period.type === 'year') return period.value === today().slice(0, 4) ? currentMonth() : period.value + '-12';
-  return period.value.slice(0, 7);
-}
-
-// ===========================================================================
-// 9. Choose period pop-up
-// ===========================================================================
 
 /**
- * Opens "Choose Period". options.types lists the tabs to offer ('day',
- * 'month', 'year'); options.value is the current period; options.onChoose
- * gets the chosen period. Future dates are dashed or struck through and
- * can't be chosen, and the confirm button names exactly what will show.
+ * "Delete this expense?" (or "Delete 3 expenses?"). Deleting can be undone
+ * from the message that follows, which stays until it's closed.
+ */
+function confirmDelete(ids) {
+  const n = ids.length;
+  fillSheet({ kind: 'dialog', role: 'alertdialog' },
+    sheetHead(n === 1 ? 'Delete This Expense?' : 'Delete ' + n + ' Expenses?',
+      (n === 1 ? 'It will be removed from Home and your totals.' : 'They will be removed from Home and your totals.') + ' You can undo straight after.'),
+    h('div', { class: 'sheet-actions' },
+      h('button', { type: 'button', class: 'btn btn-outline', onclick: closeSheet }, 'Cancel'),
+      h('button', {
+        type: 'button', class: 'btn btn-danger',
+        onclick: () => {
+          closeSheet();
+          stopSelecting();
+          if (state.screen === 'form') { state.form = null; showScreen('home'); }
+          deleteWithUndo(ids, n === 1 ? 'Expense deleted' : plural(n, 'expense', 'expenses') + ' deleted');
+        },
+      }, n === 1 ? 'Delete' : 'Delete ' + n)));
+  openSheet();
+}
+
+/**
+ * Filter and Sort: the period (Change opens Choose Period), the week of the
+ * month, the category and the order. Changes apply when Show is pressed.
+ */
+function openFilterSheet(draft) {
+  const v = state.view;
+  const f = draft || { week: v.week, category: v.category, sort: v.sort, period: state.period };
+  const count = () => {
+    const saved = { ...state.view };
+    const savedPeriod = state.period;
+    Object.assign(state.view, { week: f.week, category: f.category, sort: f.sort, searchOn: false });
+    state.period = f.period;
+    const n = shownExpenses().length;
+    Object.assign(state.view, saved);
+    state.period = savedPeriod;
+    return n;
+  };
+  const show = h('button', { type: 'button', class: 'btn btn-primary' });
+  const updateShow = () => { const n = count(); show.textContent = n ? 'Show ' + plural(n, 'Expense', 'Expenses') : 'Nothing to Show'; };
+  const select = (label, value, options, onchange) => {
+    const sel = h('select', { 'aria-label': label }, options.map(([val, text]) => h('option', { value: val, selected: String(val) === String(value) }, text)));
+    const shown = h('span', { class: 'v' });
+    const sync = () => { setChildren(shown, sel.options[sel.selectedIndex].text, icon('down', 18)); };
+    sel.addEventListener('change', () => { onchange(sel.value); sync(); updateShow(); });
+    sync();
+    return h('div', { class: 'select-row' }, h('span', { class: 'k', 'aria-hidden': 'true' }, label), shown, sel);
+  };
+  const monthPeriod = f.period.type === 'month';
+  const weeks = monthPeriod ? monthWeeks(f.period.value) : [];
+  const mon = monthPeriod ? MONTHS[Number(f.period.value.slice(5)) - 1].slice(0, 3) : '';
+  show.addEventListener('click', () => {
+    Object.assign(state.view, { week: f.week, category: f.category, sort: f.sort });
+    state.period = f.period;
+    closeSheet();
+    renderHome();
+  });
+  updateShow();
+  fillSheet({ kind: 'sheet' },
+    sheetHead('Filter and Sort'),
+    h('div', { class: 'period-line' }, icon('calendar', 20),
+      h('span', { class: 'grow' }, h('span', { class: 'k' }, 'Period'), h('span', { class: 'v' }, periodLabel(f.period))),
+      h('button', {
+        type: 'button', class: 'link plain', 'aria-label': 'Change period, now ' + periodLabel(f.period),
+        onclick: () => openPeriodSheet({ value: f.period, back: () => openFilterSheet(f), onChoose: (p) => { f.period = p; if (p.type !== 'month') f.week = 'all'; openFilterSheet(f); } }),
+      }, 'Change')),
+    h('div', { class: 'select-card' },
+      monthPeriod ? select('Week', f.week, [['all', 'All weeks']].concat(weeks.map(([a, b], i) => [i, ORDINALS[i] + ' Week (' + a + '–' + b + ' ' + mon + ')'])),
+        (val) => { f.week = val === 'all' ? 'all' : Number(val); }) : null,
+      select('Category', f.category, [['All', 'All categories']].concat(CATEGORIES.map((c) => [c, catLabel(c)])), (val) => { f.category = val; }),
+      select('Order', f.sort, SORTS, (val) => { f.sort = val; })),
+    h('div', { class: 'sheet-actions wide' },
+      h('button', { type: 'button', class: 'btn btn-outline', onclick: () => { Object.assign(f, { week: 'all', category: 'All', sort: 'new', period: currentPeriod('month') }); openFilterSheet(f); } }, 'Reset'),
+      show));
+  openSheet();
+}
+
+/**
+ * Choose Period: Day, Month or Year. Future dates are struck through and
+ * can't be chosen; the button names exactly what will show.
+ * options: {value, onChoose, back?, types?}
  */
 function openPeriodSheet(options) {
+  const types = options.types || ['day', 'month', 'year'];
   const picker = {
     ...options,
-    type: options.types.includes(options.value.type) ? options.value.type : options.types[0],
+    types,
+    type: types.includes(options.value.type) ? options.value.type : types[0],
     selection: { ...options.value },
-    cursor: (options.value.value + '-01-01').slice(0, 10), // the month/year being browsed
+    cursor: (options.value.value + '-01-01').slice(0, 10),
   };
-  if (picker.selection.type !== picker.type) picker.selection = { type: picker.type, value: currentPeriod(picker.type).value };
+  if (picker.selection.type !== picker.type) picker.selection = currentPeriod(picker.type);
   renderPeriodSheet(picker);
   openSheet();
 }
 
-/** Draws the Choose Period pop-up for the picker's current tab. */
+/** Draws Choose Period for its current tab. */
 function renderPeriodSheet(picker) {
   const redraw = () => renderPeriodSheet(picker);
   const nowYear = Number(today().slice(0, 4));
   const firstYear = Math.min(nowYear - 1, ...state.expenses.map((e) => Number(e.date.slice(0, 4))));
   const cursorYear = Number(picker.cursor.slice(0, 4));
   const cursorMonth = picker.cursor.slice(0, 7);
-  const spentDays = new Set(state.expenses.map((e) => e.date));
   let body;
 
   if (picker.type === 'month') {
     body = [
-      pickerNav(String(cursorYear), cursorYear > firstYear, cursorYear < nowYear,
-        (delta) => { picker.cursor = (cursorYear + delta) + '-01-01'; redraw(); }, 'Year'),
-      h('div', { class: 'picker-grid' }, MONTHS.map((name, i) => {
+      monthNav(String(cursorYear), cursorYear > firstYear, cursorYear < nowYear, (delta) => { picker.cursor = (cursorYear + delta) + '-01-01'; redraw(); }, 'year'),
+      h('div', { class: 'month-grid' }, MONTHS.map((name, i) => {
         const value = cursorYear + '-' + pad2(i + 1);
         return h('button', {
-          type: 'button', class: 'pick', 'aria-label': MONTHS[i] + ' ' + cursorYear, 'data-key': value,
+          type: 'button', 'aria-label': name + ' ' + cursorYear, 'data-key': value,
           'aria-pressed': String(picker.selection.value === value), disabled: value > currentMonth(),
           onclick: () => { picker.selection = { type: 'month', value }; keepFocus(value); redraw(); },
         }, name.slice(0, 3));
       })),
     ];
   } else if (picker.type === 'day') {
-    const blanks = (parseDate(cursorMonth + '-01').getDay() + 6) % 7; // Monday first
-    const days = [];
-    for (let i = 0; i < blanks; i++) days.push(h('span', { 'aria-hidden': 'true' }));
-    for (let d = 1; d <= daysInMonth(cursorMonth); d++) {
-      const value = cursorMonth + '-' + pad2(d);
-      days.push(h('button', {
-        type: 'button', class: 'pick' + (spentDays.has(value) ? ' has-spend' : '') + (value === today() ? ' is-today' : ''),
-        'aria-label': formatDayLong(value) + (spentDays.has(value) ? ', has spending' : ''),
-        'aria-pressed': String(picker.selection.value === value), disabled: value > today(), 'data-key': value,
-        onclick: () => { picker.selection = { type: 'day', value }; keepFocus(value); redraw(); },
-      }, d));
-    }
-    body = [
-      pickerNav(formatMonth(cursorMonth), cursorYear > firstYear || cursorMonth.slice(5) !== '01', cursorMonth < currentMonth(),
-        (delta) => { picker.cursor = addMonths(cursorMonth, delta) + '-01'; redraw(); }, 'Month'),
-      h('div', { class: 'weekday-row', 'aria-hidden': 'true' }, ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'].map((d) => h('span', null, d))),
-      h('div', { class: 'picker-grid days' }, days),
-    ];
+    body = calendar(cursorMonth, picker.selection.value, firstYear,
+      (value) => { picker.selection = { type: 'day', value }; keepFocus(value); redraw(); },
+      (delta) => { picker.cursor = addMonths(cursorMonth, delta) + '-01'; redraw(); });
   } else {
     const years = [];
     for (let y = firstYear; y <= nowYear; y++) years.push(String(y));
-    body = [h('div', { class: 'picker-grid' }, years.map((y) => h('button', {
-      type: 'button', class: 'pick', 'aria-pressed': String(picker.selection.value === y), 'data-key': y,
+    body = [h('div', { class: 'month-grid' }, years.map((y) => h('button', {
+      type: 'button', 'aria-pressed': String(picker.selection.value === y), 'data-key': y,
       onclick: () => { picker.selection = { type: 'year', value: y }; keepFocus(y); redraw(); },
     }, y)))];
   }
@@ -1722,76 +1725,79 @@ function renderPeriodSheet(picker) {
         keepFocus('tab-' + type);
         picker.type = type;
         if (picker.selection.type !== type) {
-          // Keep roughly the same time when switching tabs.
           const base = picker.selection.value;
           picker.selection = type === 'year' ? { type, value: base.slice(0, 4) } :
-            type === 'month' ? { type, value: (base.length >= 7 ? base.slice(0, 7) : base + '-' + (base === today().slice(0, 4) ? currentMonth().slice(5) : '12')) } :
+            type === 'month' ? { type, value: base.length >= 7 ? base.slice(0, 7) : (base === today().slice(0, 4) ? currentMonth() : base + '-12') } :
             currentPeriod('day');
         }
-        picker.cursor = (picker.selection.value + '-01-01').slice(0, 10); // browse where the choice is
+        picker.cursor = (picker.selection.value + '-01-01').slice(0, 10);
         redraw();
       },
     }, type[0].toUpperCase() + type.slice(1)))) : null;
 
-  fillSheet(
-    sheetHead('Choose Period'),
-    tabs, ...body,
-    h('button', {
-      type: 'button', class: 'btn btn-primary btn-block',
-      onclick: () => { closeSheet(); picker.onChoose(picker.selection); },
-    }, 'Show ' + periodLabel(picker.selection)));
+  fillSheet({ kind: 'sheet' },
+    sheetHead('Choose Period', null, picker.back ? { back: picker.back } : {}),
+    tabs, body,
+    h('button', { type: 'button', class: 'btn btn-primary btn-big', onclick: () => { closeSheet(); picker.onChoose(picker.selection); } },
+      'Show ' + periodLabel(picker.selection)));
   restoreFocus($('sheet'));
 }
 
-/** The "‹ 2026 ›" row at the top of a picker. */
-function pickerNav(label, canGoBack, canGoForward, move, unit) {
-  return h('div', { class: 'picker-nav' },
-    h('button', { type: 'button', class: 'btn btn-secondary btn-icon', 'aria-label': 'Previous ' + unit, disabled: !canGoBack, 'data-key': 'prev', onclick: () => { keepFocus('prev'); move(-1); } }, icon('back', 20)),
-    h('span', { class: 'label', 'aria-live': 'polite' }, label),
-    h('button', { type: 'button', class: 'btn btn-secondary btn-icon', 'aria-label': 'Next ' + unit, disabled: !canGoForward, 'data-key': 'next', onclick: () => { keepFocus('next'); move(1); } }, icon('next', 20)));
+/** The "‹ November 2026 ›" row above a calendar or month grid. */
+function monthNav(label, canBack, canForward, move, unit) {
+  return h('div', { class: 'cal-head' },
+    h('button', { type: 'button', class: 'round-btn small', 'aria-label': 'Previous ' + unit, disabled: !canBack, 'data-key': 'prev', onclick: () => { keepFocus('prev'); move(-1); } }, icon('back', 18, 2.4)),
+    h('span', { class: 'm', 'aria-live': 'polite' }, label),
+    h('button', { type: 'button', class: 'round-btn small', 'aria-label': 'Next ' + unit, disabled: !canForward, 'data-key': 'next', onclick: () => { keepFocus('next'); move(1); } }, icon('next', 18, 2.4)));
+}
+
+/** A month calendar, Monday first. Days after today are struck through. */
+function calendar(month, selected, firstYear, choose, move) {
+  const blanks = (parseDate(month + '-01').getDay() + 6) % 7;
+  const cells = [];
+  for (let i = 0; i < blanks; i++) cells.push(h('span', { 'aria-hidden': 'true' }));
+  for (let d = 1; d <= daysInMonth(month); d++) {
+    const value = month + '-' + pad2(d);
+    cells.push(h('button', {
+      type: 'button', class: 'cal-day', 'data-key': value, 'aria-label': formatDayLong(value) + (value === today() ? ', today' : ''),
+      'aria-pressed': String(selected === value), disabled: value > today(), onclick: () => choose(value),
+    }, d));
+  }
+  return [
+    monthNav(formatMonth(month), Number(month.slice(0, 4)) > firstYear || month.slice(5) !== '01', month < currentMonth(), move, 'month'),
+    h('div', { class: 'cal-week', 'aria-hidden': 'true' }, ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'].map((w) => h('span', null, w))),
+    h('div', { class: 'cal-grid' }, cells),
+  ];
 }
 
 // ===========================================================================
-// 10. Add and Edit expense
+// 10. New and Edit Expense
 // ===========================================================================
 //
-// The form asks in the order people remember a purchase: how much, when,
-// what it was (note and receipt), then the category. Amount and category are
-// required (red asterisk). The tab bar is hidden while it's open, and the
-// screen's wash and the amount tile take on the category's colour.
+// Amount first, then category, date and time, a note, and an optional
+// receipt photo. The amount card takes on the chosen category's colour. The
+// tab bar is hidden here: the ways out are Save or Back.
 
-/** Wires up the form's fixed parts once: chips, date, note, photo, buttons. */
+/** Wires up the form's fixed parts once. */
 function setUpForm() {
-  const chips = $('category-chips');
-  for (const name of CATEGORIES) {
-    chips.append(h('button', {
-      type: 'button', class: 'chip', role: 'radio', 'aria-checked': 'false', 'data-cat': name, 'data-value': name,
-      tabindex: '-1', onclick: () => selectCategory(name, true),
-    }, h('span', { class: 'chip-icon' }, icon(name, 18)), name));
-  }
-  // Arrow keys move between chips, as in any radio group.
-  chips.addEventListener('keydown', (event) => {
-    const keys = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 };
-    if (!(event.key in keys)) return;
-    event.preventDefault();
-    const current = CATEGORIES.indexOf(formCategory());
-    selectCategory(CATEGORIES[(current + keys[event.key] + CATEGORIES.length) % CATEGORIES.length], true);
+  const grid = $('category-grid');
+  CATEGORIES.forEach((name, i) => {
+    grid.append(h('button', {
+      type: 'button', class: 'cat-opt' + (i === CATEGORIES.length - 1 ? ' wide' : ''), 'data-cat': name, 'data-value': name,
+      'aria-pressed': 'false', onclick: () => selectCategory(name),
+    }, h('span', { class: 'top' }, h('span', { class: 'sw', 'aria-hidden': 'true' }, icon(name, 16, 2.2)), h('span', { class: 'tick', 'aria-hidden': 'true' })),
+    h('span', { class: 'name' }, catLabel(name))));
   });
-
   $('amount').addEventListener('input', () => setAmountError(false));
-  for (const id of ['date-input', 'time-input', 'datetime-input']) {
-    const input = $(id);
-    input.addEventListener('change', () => { if (state.form) state.form.whenChanged = true; updateWhenLabels(); });
-    // Desktop browsers only open the picker from its small icon; open it on any click.
-    input.addEventListener('click', () => { try { input.showPicker(); } catch (err) { /* the phone opens its own */ } });
-  }
-  $('category-row').addEventListener('click', () => setCategoryChipsOpen($('category-chips').hidden));
+  $('date-button').addEventListener('click', openDateSheet);
+  $('time-button').addEventListener('click', openTimeSheet);
   $('photo-add').addEventListener('click', () => $('photo-input').click());
   $('photo-replace').addEventListener('click', () => $('photo-input').click());
   $('photo-remove').addEventListener('click', removeFormPhoto);
   $('photo-view').addEventListener('click', viewFormPhoto);
   $('photo-input').addEventListener('change', handlePhotoChosen);
   $('form-back').addEventListener('click', formBack);
+  $('form-delete').addEventListener('click', () => confirmDelete([state.form.id]));
   $('expense-form').addEventListener('submit', (event) => {
     event.preventDefault(); // stop the browser reloading the page
     if (state.form.mode === 'edit') saveEdit();
@@ -1799,45 +1805,27 @@ function setUpForm() {
   });
 }
 
-/** Opens Add Expense, empty, dated now, with the last category used. */
+/** Opens New Expense: empty, dated now, no category chosen yet. */
 function openAddForm() {
   if (isLocked()) return;
-  state.form = { mode: 'add', photo: null, saving: false, failed: false, whenChanged: false };
-  let last = 'Food';
-  try { last = localStorage.getItem(LAST_CATEGORY_KEY) || 'Food'; } catch (err) { /* ignore */ }
-  fillForm({ amount: '', category: CATEGORIES.includes(last) ? last : 'Food', date: today(), time: currentTime(), note: '' });
-  $('form-title-1').textContent = 'Add';
-  $('category-row').hidden = true;
-  $('category-label').hidden = false;
-  $('when-pills').classList.remove('one');
-  $('date-pill').hidden = false;
-  $('time-pill').hidden = false;
-  $('datetime-pill').hidden = true;
-  setCategoryChipsOpen(true);
+  stopSelecting();
+  state.form = { mode: 'add', photo: null, saving: false, failed: false, date: today(), time: currentTime() };
+  fillForm({ amount: '', category: '', note: '' });
+  $('form-title').textContent = 'New Expense';
+  $('form-delete').hidden = true;
   showPhoto(null);
   showScreen('form');
-  setWash('form');
   $('amount').focus();
 }
 
-/**
- * Opens Edit Expense for a saved entry (tap it in History). Delete stays in
- * History, away from Save. The category is one row with Change, and the
- * date and time are one pill, since they're already set.
- */
+/** Opens Edit Expense for a saved expense. */
 function openEditForm(id) {
   const expense = findExpense(id);
   if (!expense || expense.status) return;
-  state.form = { mode: 'edit', id, original: { ...expense }, photo: { state: 'keep' }, saving: false, failed: false, whenChanged: false };
-  fillForm({ amount: amountNumber(expense.amount).replace(/,/g, ''), category: expense.category, date: expense.date, time: expense.time || '', note: expense.note });
-  $('form-title-1').textContent = 'Edit';
-  $('category-row').hidden = false;
-  $('category-label').hidden = true;
-  $('when-pills').classList.add('one');
-  $('date-pill').hidden = true;
-  $('time-pill').hidden = true;
-  $('datetime-pill').hidden = false;
-  setCategoryChipsOpen(false);
+  state.form = { mode: 'edit', id, original: { ...expense }, photo: { state: 'keep' }, saving: false, failed: false, date: expense.date, time: expense.time || '' };
+  fillForm({ amount: amountNumber(expense.amount).replace(/,/g, ''), category: expense.category, note: expense.note });
+  $('form-title').textContent = 'Edit Expense';
+  $('form-delete').hidden = false;
   showPhoto(null);
   if (expense.hasReceipt) {
     showPhoto('');
@@ -1846,19 +1834,14 @@ function openEditForm(id) {
     }).catch(() => { /* the thumbnail stays a placeholder */ });
   }
   showScreen('form');
-  setWash('form');
 }
 
 /** Puts values into the form and resets messages. */
 function fillForm(values) {
-  state.form.time = values.time;
   $('amount').value = values.amount;
   $('note').value = values.note || '';
-  $('date-input').value = values.date;
-  $('time-input').value = values.time || '12:00';
-  $('datetime-input').value = values.date + 'T' + (values.time || '12:00');
-  for (const id of ['date-input', 'datetime-input']) $(id).max = id === 'date-input' ? today() : today() + 'T23:59';
-  selectCategory(values.category, false);
+  $('amount-cur').textContent = state.currency;
+  selectCategory(values.category);
   setAmountError(false);
   $('form-banner').hidden = true;
   $('photo-input').value = '';
@@ -1867,37 +1850,23 @@ function fillForm(values) {
   updateSaveLabel();
 }
 
-/**
- * Marks one chip as chosen (aria-checked, with a tick) and makes it the one
- * Tab reaches. The amount tile's badge, its glow and the screen's wash all
- * take on the category's colour.
- */
-function selectCategory(name, focus) {
-  for (const chip of $('category-chips').children) {
-    const on = chip.dataset.value === name;
-    chip.setAttribute('aria-checked', String(on));
-    chip.tabIndex = on ? 0 : -1;
-    setChildren(chip.querySelector('.chip-icon'), icon(on ? 'check' : chip.dataset.value, 18, on ? 2.6 : 2));
-    if (on && focus) chip.focus();
+/** Chooses a category (or none): the option gets a tick and the amount card its colour. */
+function selectCategory(name) {
+  for (const option of $('category-grid').children) {
+    const on = option.dataset.value === name;
+    option.setAttribute('aria-pressed', String(on));
+    setChildren(option.querySelector('.tick'), on ? icon('check', 18, 3.2) : null);
   }
-  $('category-value').textContent = name;
-  const tile = $('category-row-tile');
-  tile.dataset.cat = name;
-  setChildren(tile, icon(name, 18));
-  $('amount-cat').textContent = name;
-  document.body.dataset.cat = name;
+  const card = $('amount-card');
+  card.classList.toggle('has-cat', Boolean(name));
+  if (name) card.dataset.cat = name; else delete card.dataset.cat;
+  $('amount-cat').textContent = name ? catLabel(name) : '';
 }
 
-/** Edit only: shows or hides the chips under the category row. */
-function setCategoryChipsOpen(open) {
-  $('category-chips').hidden = !open;
-  $('category-row').setAttribute('aria-expanded', String(open));
-}
-
-/** The category chosen in the form. */
+/** The category chosen, or '' for none. */
 function formCategory() {
-  const chip = $('category-chips').querySelector('[aria-checked="true"]');
-  return chip ? chip.dataset.value : '';
+  const option = $('category-grid').querySelector('[aria-pressed="true"]');
+  return option ? option.dataset.value : '';
 }
 
 /**
@@ -1905,82 +1874,62 @@ function formCategory() {
  * amount rounded to sen, or null if it isn't a usable amount.
  */
 function readAmount() {
-  const text = $('amount').value.replace(/[,\s]/g, '').replace(/^RM/i, '');
+  const text = $('amount').value.replace(/[,\s]/g, '').replace(/^(RM|S\$|US\$|€|£)/i, '');
   if (!/^\d+(\.\d*)?$|^\.\d+$/.test(text)) return null;
   const amount = Math.round(Number(text) * 100) / 100;
   return amount > 0 && amount <= MAX_AMOUNT ? amount : null;
 }
 
-/**
- * The date and time chosen. When editing an older entry that has no time,
- * it stays without one unless the user changes it.
- */
-function readWhen() {
-  const edit = state.form && state.form.mode === 'edit';
-  let date;
-  let time;
-  if (edit) [date, time] = ($('datetime-input').value || today() + 'T' + currentTime()).split('T');
-  else { date = $('date-input').value || today(); time = $('time-input').value || currentTime(); }
-  const keepNoTime = edit && !state.form.whenChanged && !state.form.time;
-  return { date, time: keepNoTime ? '' : (time || '').slice(0, 5) };
-}
-
-/** "Today, 21 Nov" and "9:41 am" on the pills (or one "Sat, 21 Nov 2026, 8:15 am" when editing). */
+/** "Today, 21 Nov" and "9:41 AM" on the date and time buttons. */
 function updateWhenLabels() {
-  const { date, time } = readWhen();
-  $('date-label').textContent = dayWords(date);
-  $('time-label').textContent = time ? formatTime(time) : 'No time';
-  $('datetime-label').textContent = whenLabel(date, time, true);
+  const f = state.form;
+  if (!f) return;
+  $('date-label').textContent = f.mode === 'edit' ? dayHeading(f.date) : dayWords(f.date);
+  $('time-label').textContent = f.time ? formatTime(f.time) : 'No time';
+  $('date-button').setAttribute('aria-label', 'Date: ' + formatDayLong(f.date) + '. Change');
+  $('time-button').setAttribute('aria-label', 'Time: ' + (f.time ? formatTime(f.time) : 'none') + '. Change');
 }
 
 /** The Save button says what happens: Save Expense, Save Changes or Try Again. */
 function updateSaveLabel() {
   const form = state.form;
   if (!form) return;
-  if (form.saving) setChildren($('save-button'), 'Saving…');
-  else if (form.mode === 'add') setChildren($('save-button'), 'Save Expense');
-  else if (form.failed) setChildren($('save-button'), 'Try Again');
-  else setChildren($('save-button'), 'Save Changes');
+  $('save-button').textContent = form.saving ? 'Saving…' : form.mode === 'add' ? 'Save Expense' : form.failed ? 'Try Again' : 'Save Changes';
 }
 
-/** Shows or hides "Type an amount first." in red inside the amount tile, and turns the wash red. */
+/** Shows or hides "Enter an amount to save this expense." */
 function setAmountError(on, message) {
-  $('amount-card').classList.toggle('is-invalid', on);
   $('amount').setAttribute('aria-invalid', String(on));
   $('amount-error').hidden = !on;
   if (message) $('amount-error-text').textContent = message;
-  if (state.screen === 'form') setWash(on ? 'form-error' : 'form');
 }
 
 /**
  * Checks the form. Returns the values, or null after showing what's wrong.
- * The server can't check them any more (it can't read them), so this is
- * the only check.
+ * The server can't check them (it can't read them), so this is the only check.
+ * With no category chosen, the expense goes under Other.
  */
 function readForm() {
   const amount = readAmount();
   if (!amount) {
     const typed = $('amount').value.trim();
-    setAmountError(true, !typed ? 'Type an amount first.' :
-      Number(typed.replace(/,/g, '')) > MAX_AMOUNT ? 'The amount can be at most RM 1,000,000.' : 'Type the amount in numbers, like 8.40.');
+    setAmountError(true, !typed ? 'Enter an amount to save this expense.' :
+      Number(typed.replace(/,/g, '')) > MAX_AMOUNT ? 'The amount can be at most 1,000,000.' : 'Type the amount in numbers, like 8.40.');
     $('amount').focus();
     return null;
   }
-  const category = formCategory();
-  if (!CATEGORIES.includes(category)) {
-    showFormBanner('Choose a category.');
-    return null;
-  }
-  const { date, time } = readWhen();
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || date > today() || (date === today() && time > currentTime()) || date < '2000-01-01') {
+  const f = state.form;
+  // On Edit, an unchanged date and time is always fine (e.g. after a time-zone change).
+  const whenUnchanged = f.mode === 'edit' && f.date === f.original.date && f.time === (f.original.time || '');
+  if (!whenUnchanged && (!/^\d{4}-\d{2}-\d{2}$/.test(f.date) || f.date > today() || (f.date === today() && f.time > currentTime()) || f.date < '2000-01-01')) {
     showFormBanner('Choose a date and time that have already passed.');
     return null;
   }
   const note = $('note').value.replace(/[\u0000-\u001F\u007F]/g, ' ').trim().slice(0, MAX_NOTE_LENGTH);
-  return { amount, category, date, time, note };
+  return { amount, category: formCategory() || 'Other', date: f.date, time: f.time, note };
 }
 
-/** Shows a red message above the Save button. */
+/** Shows a red message near the Save button. */
 function showFormBanner(message) {
   const banner = $('form-banner');
   setChildren(banner, icon('alert', 20), h('span', { class: 'text' }, message));
@@ -1988,43 +1937,44 @@ function showFormBanner(message) {
   banner.scrollIntoView({ block: 'center' });
 }
 
-/** True if anything was typed or chosen on Add Expense. */
+/** True if anything was typed or chosen on New Expense. */
 function addFormHasInput() {
-  return Boolean($('amount').value.trim() || $('note').value.trim() || (state.form && state.form.photo));
+  return Boolean($('amount').value.trim() || $('note').value.trim() || formCategory() || (state.form && state.form.photo));
 }
 
 /**
- * Back. On Add with something entered, asks first ("Leave Without Saving?");
- * on Edit with changes, asks to discard them; otherwise just goes back.
+ * Back. With something typed on New Expense, asks first ("Leave Without
+ * Saving?"); on Edit with changes, asks to discard them.
  */
 function formBack() {
-  if (state.form.mode === 'edit') return cancelEdit();
+  if (state.form.mode === 'edit') {
+    if (!editChanges().length) return leaveForm();
+    return askLeave('Discard Changes?', 'Your changes to this expense will be lost.', 'Discard');
+  }
   if (!addFormHasInput()) return leaveForm();
-  const amount = readAmount();
-  const category = formCategory();
-  fillSheet(
-    sheetHead('Leave Without Saving?', { noClose: true }),
-    h('p', { class: 'lede sheet-message' }, "This expense hasn't been saved yet."),
-    h('div', { class: 'pair' },
-      h('div', { class: 'pair-box' }, h('span', { class: 'k' }, 'Amount'), h('span', { class: 'v' }, amount ? rm(amount) : '—')),
-      h('div', { class: 'pair-box' }, h('span', { class: 'k' }, 'Category'), h('span', { class: 'cat-badge', 'data-cat': category }, category))),
+  askLeave('Leave Without Saving?', 'This expense hasn’t been saved yet.', 'Discard Expense');
+}
+
+/** The "are you sure?" before leaving the form with unsaved input. */
+function askLeave(title, message, discardLabel) {
+  fillSheet({ kind: 'dialog', role: 'alertdialog' },
+    sheetHead(title, message),
     h('div', { class: 'sheet-actions' },
-      h('button', { type: 'button', class: 'btn btn-primary btn-block', onclick: closeSheet }, 'Keep Editing'),
-      h('button', { type: 'button', class: 'btn btn-quiet-danger btn-block', onclick: () => { closeSheet(); leaveForm(); } }, 'Discard Entry')));
+      h('button', { type: 'button', class: 'btn btn-danger-outline', onclick: () => { closeSheet(); leaveForm(); } }, discardLabel),
+      h('button', { type: 'button', class: 'btn btn-primary', onclick: closeSheet }, 'Keep Editing')));
   openSheet();
 }
 
 /** Leaves the form for the screen it was opened from. */
 function leaveForm() {
   state.form = null;
-  showScreen(state.previousScreen || 'overview');
+  showScreen(state.previousScreen || 'home');
 }
 
 /**
- * Add Expense → Save Expense: the entry is encrypted here, shows at once
- * and saves in the background (see saveExpense), and the app goes back
- * where it came from. The id is made here, so a retry can't make a
- * duplicate.
+ * Save Expense: the expense is encrypted here, shows on Home at once and
+ * saves in the background (see saveExpense). The id is made here, so a
+ * retry can't make a duplicate.
  */
 async function saveNewExpense() {
   const form = state.form;
@@ -2042,63 +1992,38 @@ async function saveNewExpense() {
     }
   } catch (err) {
     form.saving = false;
-    return showFormBanner("Couldn't encrypt this entry: " + err.message);
+    return showFormBanner('Couldn’t encrypt this expense: ' + err.message);
   }
-  if (!state.demo) {
-    try { localStorage.setItem(LAST_CATEGORY_KEY, values.category); } catch (err) { /* ignore */ }
-  }
-
   state.expenses.push(expense);
   sortExpenses();
   saveCache();
+  // Show it: go to the expense's month if Home was on another period.
+  if (!inPeriod(expense.date, state.period)) state.period = { type: 'month', value: expense.date.slice(0, 7) };
   leaveForm();
   saveExpense(expense.id);
-  showToast('Saved ' + rm(expense.amount) + ' · ' + expense.category);
+  showToast('Expense saved');
 }
 
 /** What changed on the edit form, as [field, before, now] rows. */
 function editChanges() {
   const original = state.form.original;
+  const f = state.form;
   const amount = readAmount();
-  const { date, time } = readWhen();
   const note = $('note').value.trim();
   const changes = [];
-  if (amount !== original.amount) changes.push(['Amount', rm(original.amount), amount ? rm(amount) : '—']);
-  if (formCategory() !== original.category) changes.push(['Category', original.category, formCategory()]);
-  if (date !== original.date || time !== (original.time || '')) {
-    changes.push(['Date', whenLabel(original.date, original.time, true), whenLabel(date, time, true)]);
-  }
-  if (note !== (original.note || '')) changes.push(['Note', original.note || '—', note || '—']);
-  if (state.form.photo.state !== 'keep') changes.push(['Photo', original.hasReceipt ? 'Photo' : 'None', state.form.photo.state === 'remove' ? 'Removed' : 'New photo']);
+  if (amount !== original.amount) changes.push('Amount');
+  if ((formCategory() || 'Other') !== original.category) changes.push('Category');
+  if (f.date !== original.date || f.time !== (original.time || '')) changes.push('Date');
+  if (note !== (original.note || '')) changes.push('Note');
+  if (f.photo.state !== 'keep') changes.push('Photo');
   return changes;
 }
 
 /**
- * Edit → Back. With unsaved changes, asks first and shows exactly what
- * changed, before and now; "Keep Editing" is the pastel button, "Discard"
- * a red glass pill.
- */
-function cancelEdit() {
-  const changes = editChanges();
-  if (!changes.length) return leaveForm();
-  fillSheet(
-    sheetHead('Discard Changes?', { noClose: true }),
-    h('p', { class: 'lede sheet-message' }, 'Here is what you changed.'),
-    changes.map(([field, before, now]) => h('div', { class: 'pair' },
-      h('div', { class: 'pair-box' }, h('span', { class: 'k' }, changes.length > 1 ? field + ' Before' : 'Before'), h('span', { class: 'v was' }, before)),
-      h('span', { class: 'arrow', 'aria-hidden': 'true' }, icon('next', 18)),
-      h('div', { class: 'pair-box' }, h('span', { class: 'k' }, 'Now'), h('span', { class: 'v' }, now)))),
-    h('div', { class: 'sheet-actions' },
-      h('button', { type: 'button', class: 'btn btn-primary btn-block', onclick: closeSheet }, 'Keep Editing'),
-      h('button', { type: 'button', class: 'btn btn-quiet-danger btn-block', onclick: () => { closeSheet(); leaveForm(); } }, 'Discard')));
-  openSheet();
-}
-
-/**
- * Edit → Save Changes. Unlike adding, this waits for the server, so if it
- * fails the user stays on the form with their changes kept, and the button
- * becomes Try Again. Afterwards, "Changes saved · Undo" (Undo is offered when
- * the photo didn't change, since a replaced photo is already in the trash).
+ * Save Changes. Unlike adding, this waits for the server, so if it fails the
+ * user stays on the form with their changes kept, and the button becomes
+ * Try Again. Afterwards, "Expense updated · Undo" (Undo is offered when the
+ * photo didn't change, since a replaced photo is already in the trash).
  */
 async function saveEdit() {
   const form = state.form;
@@ -2117,8 +2042,8 @@ async function saveEdit() {
     let photo;
     if (form.photo.state === 'new') photo = { data: await SenVault.encryptPhoto(state.vault.key, form.id, form.photo.data.data) };
     if (form.photo.state === 'remove') photo = 'remove';
-    // An entry from before encryption: its photo is still a readable JPEG on
-    // the server, so send it encrypted too (the readable one goes to the trash).
+    // An expense from before encryption: its photo is still a readable JPEG
+    // on the server, so send it encrypted too (the readable one goes to the trash).
     if (form.original.legacy && form.original.hasReceipt && form.photo.state === 'keep') {
       const src = await getReceiptSrc(form.id);
       photo = { data: await SenVault.encryptPhoto(state.vault.key, form.id, src.split(',')[1]) };
@@ -2135,17 +2060,17 @@ async function saveEdit() {
     sortExpenses();
     saveCache();
     const original = form.original;
-    state.historyMonth = values.date.slice(0, 7);
+    if (!inPeriod(values.date, state.period)) state.period = { type: 'month', value: values.date.slice(0, 7) };
     state.form = null;
-    showScreen('history');
-    showToast('Changes saved', form.photo.state === 'keep' ? { undo: () => undoEdit(original) } : {});
+    showScreen('home');
+    showToast('Expense updated', form.photo.state === 'keep' ? { undo: () => undoEdit(original) } : {});
   } catch (err) {
     form.saving = false;
     form.failed = true;
     $('save-button').disabled = false;
     updateSaveLabel();
     if (err.code === 'AUTH') return; // the sign-in screen is showing; the form is kept
-    showFormBanner(err.code === 'NETWORK' ? "Couldn't save. Your changes are kept here." : "Couldn't save: " + err.message);
+    showFormBanner(err.code === 'NETWORK' ? 'Couldn’t save. Your changes are kept here.' : 'Couldn’t save: ' + err.message);
   }
 }
 
@@ -2163,217 +2088,122 @@ async function undoEdit(original) {
     renderAll();
     showToast('Changes undone');
   } catch (err) {
-    if (err.code !== 'AUTH') showToast("Couldn't undo: " + err.message, { isError: true });
+    if (err.code !== 'AUTH') showToast('Couldn’t undo: ' + err.message, { isError: true });
   }
 }
 
-// ===========================================================================
-// 11. History
-// ===========================================================================
-
-/**
- * Draws History for state.historyMonth as a timeline: each day hangs off a
- * glowing rail, with its total, and its entries in a card. Category
- * capsules filter the list. Tap an entry to edit it; "Edit" in the header
- * switches to edit mode, where entries are chosen to delete.
- */
-function renderHistory() {
-  const screen = $('screen-history');
-  const month = state.historyMonth;
-  const filter = state.historyFilter;
-  const monthEntries = state.expenses.filter((e) => e.date.startsWith(month + '-'));
-  const entries = monthEntries.filter((e) => filter === 'All' || e.category === filter);
-  const parts = [];
-  screen.classList.toggle('selecting', state.selecting);
-
-  if (isLocked()) {
-    setWash('vault');
-    setChildren(screen, h('div', { class: 'screen-head' }, screenTitle('history-title', 'History', 'Locked')),
-      h('div', { class: 'screen-body' }, lockPanel('history')));
-    return;
-  }
-
-  if (state.selecting) {
-    setWash('delete');
-    const choosable = entries.filter((e) => !e.status);
-    const allChosen = choosable.length > 0 && choosable.every((e) => state.selected.has(e.id));
-    parts.push(h('div', { class: 'select-top' },
-      h('button', { type: 'button', class: 'btn btn-secondary btn-medium', onclick: stopSelecting }, 'Done'),
-      h('button', { type: 'button', class: 'btn btn-secondary btn-medium', onclick: () => toggleSelectAll(choosable, allChosen) },
-        allChosen ? 'Select None' : 'Select All')),
-    h('div', { class: 'select-title' },
-      h('h1', { class: 'title', id: 'history-title', role: 'status' }, state.selected.size + ' Selected'),
-      h('p', { class: 'hint' }, 'Tap to Choose')));
-  } else {
-    setWash(state.demo ? 'amber' : 'history');
-    parts.push(h('div', { class: 'screen-head' },
-      h('h1', { class: 'title', id: 'history-title' }, 'History ',
-        h('span', { class: 'sub' }, h('button', {
-          type: 'button', class: 'month-button', 'aria-label': 'Choose month. Showing ' + formatMonth(month),
-          onclick: () => openPeriodSheet({ types: ['month'], value: { type: 'month', value: month }, onChoose: (p) => { state.historyMonth = p.value; renderHistory(); } }),
-        }, formatMonthShort(month), icon('down', 22, 2.4)))),
-      monthEntries.some((e) => !e.status) ? h('button', { type: 'button', class: 'btn btn-secondary btn-medium', onclick: startSelecting },
-        icon('edit', 18), 'Edit') : null));
-    parts.push(demoBanner(), offlineBanner());
-    if (monthEntries.length) {
-      const used = new Set(monthEntries.map((e) => e.category));
-      parts.push(h('div', { class: 'filters', role: 'group', 'aria-label': 'Filter by category' },
-        ['All', ...CATEGORIES.filter((c) => used.has(c))].map((name) => h('button', {
-          type: 'button', class: 'filter' + (name === 'All' ? ' all' : ''), 'data-cat': name === 'All' ? null : name,
-          'aria-pressed': String(filter === name), 'data-key': 'filter-' + name,
-          onclick: () => { state.historyFilter = name; keepFocus('filter-' + name); renderHistory(); },
-        }, name === 'All' ? null : h('span', { class: 'dot', 'aria-hidden': 'true' }), name,
-        name === 'All' && filter === 'All' ? icon('check', 16, 2.6) : null))));
-    }
-  }
-
-  if (!state.hasLoaded) {
-    parts.push(h('div', { class: 'screen-body', 'aria-busy': 'true' },
-      h('p', { class: 'visually-hidden', role: 'status' }, 'Loading your entries'),
-      h('div', { class: 'skeleton', style: 'height:200px', 'aria-hidden': 'true' }),
-      h('div', { class: 'skeleton', style: 'height:140px', 'aria-hidden': 'true' })));
-  } else if (!monthEntries.length) {
-    const isNow = month === currentMonth();
-    parts.push(h('div', { class: 'screen-body' }, h('div', { class: 'card empty-card' },
-      h('div', { class: 'ghost-rows', 'aria-hidden': 'true' }, h('span'), h('span'), h('span')),
-      h('h2', null, 'No Entries', h('span', { class: 'sub' }, isNow ? 'Yet This Month.' : 'in ' + formatMonthShort(month) + '.')),
-      h('p', { class: 'help' }, isNow ? 'Add your first expense for ' + MONTHS[Number(month.slice(5)) - 1] + '.' : 'Nothing was added for ' + formatMonthShort(month) + '.'),
-      isNow ? h('button', { type: 'button', class: 'btn btn-primary btn-block', onclick: openAddForm }, icon('plus', 20, 2.6), 'Add Expense')
-        : h('button', { type: 'button', class: 'btn btn-secondary btn-block', onclick: () => { state.historyMonth = currentMonth(); renderHistory(); } }, 'Go to This Month'))));
-  } else if (!entries.length) {
-    parts.push(h('div', { class: 'screen-body' }, h('div', { class: 'card empty-card' },
-      h('h2', null, 'No ' + filter, h('span', { class: 'sub' }, 'in ' + formatMonthShort(month) + '.')),
-      h('button', { type: 'button', class: 'btn btn-secondary btn-block', onclick: () => { state.historyFilter = 'All'; renderHistory(); } }, 'Show All Categories'))));
-  } else {
-    const days = [...new Set(entries.map((e) => e.date))];
-    parts.push(h('div', { class: 'timeline' }, days.map((day) => {
-      const dayEntries = entries.filter((e) => e.date === day);
-      return h('div', { class: 'day-group' },
-        h('div', { class: 'day-head' },
-          h('span', { class: 'node', 'aria-hidden': 'true' }),
-          h('h2', null, formatDay(day)), h('span', { class: 'amount' }, rm(sumAmounts(dayEntries)))),
-        h('div', { class: 'card day-card' }, h('ul', { class: 'rows', 'aria-label': formatDayLong(day) },
-          dayEntries.map((e) => h('li', null, state.selecting ? historySelectRow(e) : historyRow(e))))));
-    })));
-  }
-  setChildren(screen, ...parts);
-  updateSelectBar();
-  restoreFocus(screen);
-}
-
-/**
- * One entry in History. Tap it to edit. A receipt mark sits by the name;
- * entries still saving show "Saving…", and ones that failed show
- * "Couldn't save" with Try Again.
- */
-function historyRow(expense) {
-  const status = expense.status;
-  const title = h('span', { class: 'row-title' }, expense.category, expense.hasReceipt ? icon('receipt', 15) : null,
-    expense.hasReceipt ? h('span', { class: 'visually-hidden' }, ', has receipt') : null);
-  let second;
-  if (status === 'saving') second = h('span', { class: 'row-saving', role: 'status' }, h('span', { class: 'spinner', 'aria-hidden': 'true' }), 'Saving…');
-  else if (status === 'failed') second = h('span', { class: 'row-failed', role: 'alert' }, "Couldn't save");
-  else second = expense.note ? h('span', { class: 'row-note' }, expense.note) : null;
-  const main = h('span', { class: 'row-main' }, title, second,
-    state.recentlyEdited.has(expense.id) ? h('span', { class: 'tag' }, 'Edited just now') : null);
-
-  if (status === 'failed') {
-    return h('div', { class: 'row' }, categoryTile(expense.category), main,
-      h('button', { type: 'button', class: 'btn btn-quiet-danger btn-small', onclick: () => saveExpense(expense.id) }, 'Try Again'),
+/** Choose Date: a calendar; days after today can't be picked. */
+function openDateSheet() {
+  const f = state.form;
+  let chosen = f.date;
+  let month = chosen.slice(0, 7);
+  const firstYear = Math.min(Number(today().slice(0, 4)) - 1, ...state.expenses.map((e) => Number(e.date.slice(0, 4))));
+  const draw = () => {
+    fillSheet({ kind: 'sheet' },
+      sheetHead('Choose Date'),
+      calendar(month, chosen, firstYear,
+        (value) => { chosen = value; keepFocus(value); draw(); },
+        (delta) => { month = addMonths(month, delta); draw(); }),
+      h('p', { class: 'field-help' }, 'Future dates can’t be picked.'),
       h('button', {
-        type: 'button', class: 'btn btn-secondary btn-icon', style: 'width:44px;height:44px',
-        'aria-label': 'Delete unsaved ' + expense.category + ', ' + rm(expense.amount),
-        onclick: () => deleteWithUndo([expense.id], expense.category + ' ' + rm(expense.amount) + ' deleted'),
-      }, icon('trash', 18)));
-  }
-  if (status === 'saving') {
-    return h('div', { class: 'row' }, categoryTile(expense.category), main, h('span', { class: 'row-amount' }, rm(expense.amount)));
-  }
-  return h('button', {
-    type: 'button', class: 'row', 'data-key': 'row-' + expense.id,
-    'aria-label': 'Edit ' + expense.category + (expense.note ? ', ' + expense.note : '') + ', ' + rm(expense.amount) + (expense.hasReceipt ? ', has receipt' : ''),
-    onclick: () => openEditForm(expense.id),
-  }, categoryTile(expense.category), main, h('span', { class: 'row-amount' }, rm(expense.amount)));
+        type: 'button', class: 'btn btn-primary btn-big',
+        onclick: () => {
+          f.date = chosen;
+          if (f.date === today() && f.time > currentTime()) f.time = currentTime();
+          closeSheet();
+          updateWhenLabels();
+          $('date-button').focus();
+        },
+      }, 'Use ' + dayWords(chosen)));
+    restoreFocus($('sheet'));
+  };
+  draw();
+  openSheet();
 }
 
-/** One entry in edit mode: a round tick you tap to choose it. */
-function historySelectRow(expense) {
-  const on = state.selected.has(expense.id);
-  const unsaved = Boolean(expense.status);
-  return h('button', {
-    type: 'button', class: 'row', 'aria-pressed': String(on), disabled: unsaved, 'data-key': 'pick-' + expense.id,
-    'aria-label': expense.category + (expense.note ? ', ' + expense.note : '') + ', ' + rm(expense.amount),
-    onclick: () => { if (on) state.selected.delete(expense.id); else state.selected.add(expense.id); keepFocus('pick-' + expense.id); renderHistory(); },
-  },
-  h('span', { class: 'pick-circle', 'aria-hidden': 'true' }, on ? icon('check', 16, 3) : null),
-  categoryTile(expense.category),
-  h('span', { class: 'row-main' },
-    h('span', { class: 'row-title' }, expense.category),
-    h('span', { class: 'row-note' }, expense.note || (unsaved ? 'Not saved yet' : ''))),
-  h('span', { class: 'row-amount' }, rm(expense.amount)));
+/** Choose Time: hour and minute with up and down buttons, AM or PM, and Now. */
+function openTimeSheet() {
+  const f = state.form;
+  const [h24, m0] = (f.time || currentTime()).split(':').map(Number);
+  let hour = ((h24 + 11) % 12) + 1;
+  let minute = m0;
+  let pm = h24 >= 12;
+  const to24 = () => pad2((hour % 12) + (pm ? 12 : 0)) + ':' + pad2(minute);
+  const draw = () => {
+    const hourInput = h('input', { id: 'hour-input', type: 'text', inputmode: 'numeric', maxlength: '2', 'aria-label': 'Hour', value: String(hour) });
+    const minuteInput = h('input', { id: 'minute-input', type: 'text', inputmode: 'numeric', maxlength: '2', 'aria-label': 'Minute', value: pad2(minute) });
+    hourInput.addEventListener('change', () => { const n = Number(hourInput.value); if (n >= 1 && n <= 12) hour = n; draw(); });
+    minuteInput.addEventListener('change', () => { const n = Number(minuteInput.value); if (n >= 0 && n <= 59) minute = n; draw(); });
+    const spin = (label, input, up, down) => h('div', { class: 'spin' },
+      h('span', { class: 'k', 'aria-hidden': 'true' }, label),
+      h('button', { type: 'button', 'aria-label': 'More ' + label.toLowerCase(), 'data-key': label + '-up', onclick: () => { up(); keepFocus(label + '-up'); draw(); } }, icon('up', 20, 2.4)),
+      input,
+      h('button', { type: 'button', 'aria-label': 'Less ' + label.toLowerCase(), 'data-key': label + '-down', onclick: () => { down(); keepFocus(label + '-down'); draw(); } }, icon('down', 20, 2.4)));
+    const future = f.date === today() && to24() > currentTime();
+    fillSheet({ kind: 'sheet' },
+      sheetHead('Choose Time'),
+      h('div', { class: 'time-pick' },
+        spin('Hour', hourInput, () => { hour = (hour % 12) + 1; }, () => { hour = ((hour + 10) % 12) + 1; }),
+        h('span', { class: 'colon', 'aria-hidden': 'true' }, ':'),
+        spin('Minute', minuteInput, () => { minute = (minute + 1) % 60; }, () => { minute = (minute + 59) % 60; }),
+        h('div', { class: 'ampm', role: 'group', 'aria-label': 'AM or PM' },
+          h('button', { type: 'button', 'aria-pressed': String(!pm), 'data-key': 'am', onclick: () => { pm = false; keepFocus('am'); draw(); } }, 'AM'),
+          h('button', { type: 'button', 'aria-pressed': String(pm), 'data-key': 'pm', onclick: () => { pm = true; keepFocus('pm'); draw(); } }, 'PM'))),
+      future ? h('p', { class: 'note-box', role: 'alert' }, icon('alert', 20), h('span', { class: 'text' }, 'That time hasn’t happened yet today.')) : null,
+      h('div', { class: 'sheet-actions wide' },
+        h('button', { type: 'button', class: 'btn btn-outline', onclick: () => { const [nh, nm] = currentTime().split(':').map(Number); hour = ((nh + 11) % 12) + 1; minute = nm; pm = nh >= 12; draw(); } }, 'Now'),
+        h('button', {
+          type: 'button', class: 'btn btn-primary', disabled: future,
+          onclick: () => { f.time = to24(); closeSheet(); updateWhenLabels(); $('time-button').focus(); },
+        }, 'Set ' + formatTime(to24()))));
+    restoreFocus($('sheet'));
+  };
+  draw();
+  openSheet();
 }
 
-/** Enters edit mode: a red wash, and the tab bar becomes one action bar. */
-function startSelecting() {
+// ===========================================================================
+// 11. Choosing several expenses
+// ===========================================================================
+
+/** Starts choosing several expenses, optionally with one already ticked. */
+function startSelecting(firstId) {
   hideToast();
+  state.view.searchOn = false;
   state.selecting = true;
   state.selected.clear();
+  if (firstId) state.selected.add(firstId);
+  if (state.screen !== 'home') showScreen('home');
   updateNav();
-  renderHistory();
+  renderHome();
+  updateSelectBar();
 }
 
-/** Leaves edit mode. */
+/** Stops choosing. */
 function stopSelecting() {
   if (!state.selecting) return;
   state.selecting = false;
   state.selected.clear();
   updateNav();
-  if (state.screen === 'history') renderHistory();
+  if (state.screen === 'home') renderHome();
 }
 
-/** Select All / Select None for the entries showing. */
+/** Select All / Select None for the expenses showing. */
 function toggleSelectAll(entries, allChosen) {
   for (const e of entries) {
     if (allChosen) state.selected.delete(e.id);
     else state.selected.add(e.id);
   }
-  renderHistory();
+  renderHome();
+  updateSelectBar();
 }
 
-/** The action bar repeats the count, and turns dashed when nothing is chosen. */
+/** The bar repeats the count, and says what to do when nothing is chosen. */
 function updateSelectBar() {
   const button = $('delete-selected');
   const n = state.selected.size;
   button.disabled = n === 0;
-  setChildren(button, n ? icon('trash', 18) : null, n ? 'Delete ' + plural(n, 'Entry', 'Entries') : 'Select Entries First');
-}
-
-/** Asks before deleting the chosen entries, listing exactly what will go. */
-function confirmDeleteSelected() {
-  const chosen = state.expenses.filter((e) => state.selected.has(e.id));
-  if (!chosen.length) return;
-  const n = chosen.length;
-  fillSheet(
-    sheetHead('Delete ' + plural(n, 'Entry', 'Entries') + '?', { noClose: true }),
-    h('p', { class: 'lede sheet-message' }, 'This can be undone straight after.'),
-    h('ul', { class: 'sheet-list rows' },
-      chosen.slice(0, 5).map((e) => h('li', { class: 'row' }, categoryTile(e.category),
-        h('span', { class: 'row-main' }, h('span', { class: 'row-title' }, e.category), h('span', { class: 'row-note' }, formatDay(e.date))),
-        h('span', { class: 'row-amount' }, rm(e.amount)))),
-      n > 5 ? h('li', { class: 'row', style: 'min-height:48px' }, h('span', { class: 'help' }, 'and ' + plural(n - 5, 'more entry', 'more entries'))) : null),
-    h('div', { class: 'sheet-actions' },
-      h('button', {
-        type: 'button', class: 'btn btn-danger btn-block',
-        onclick: () => {
-          closeSheet();
-          const ids = chosen.map((e) => e.id);
-          stopSelecting();
-          deleteWithUndo(ids, plural(n, 'entry', 'entries') + ' deleted');
-        },
-      }, icon('trash', 18), 'Delete ' + plural(n, 'Entry', 'Entries')),
-      h('button', { type: 'button', class: 'btn btn-secondary btn-block', onclick: closeSheet }, 'Cancel')));
-  $('sheet').classList.add('is-danger');
-  openSheet();
+  setChildren(button, n ? icon('trash', 20, 2.2) : null, n ? 'Delete ' + plural(n, 'Expense', 'Expenses') : 'Choose Expenses to Delete');
 }
 
 // ===========================================================================
@@ -2409,7 +2239,7 @@ async function handlePhotoChosen() {
   }
 }
 
-/** Remove: in Add, forget the photo; in Edit, mark it to be removed on save. */
+/** Remove: on New, forget the photo; on Edit, mark it to be removed on save. */
 function removeFormPhoto() {
   if (state.form.mode === 'edit') state.form.photo = state.form.original.hasReceipt ? { state: 'remove' } : { state: 'keep' };
   else state.form.photo = null;
@@ -2417,10 +2247,7 @@ function removeFormPhoto() {
   $('photo-add').focus();
 }
 
-/**
- * Shows the photo row: src = an image to show, '' = a placeholder while
- * loading, null = no photo (then the row is "Add Receipt Photo").
- */
+/** Shows the photo row: an image, '' (loading) or null (no photo: "Add Receipt Photo"). */
 function showPhoto(src) {
   const has = src !== null;
   $('photo-add').hidden = has;
@@ -2435,8 +2262,19 @@ function showPhoto(src) {
 function viewFormPhoto() {
   const src = $('photo-thumb').getAttribute('src');
   if (!src) return;
-  const values = { category: formCategory(), amount: readAmount() || 0, date: readWhen().date };
-  openViewer(src, values);
+  openViewer(src, { category: formCategory() || 'Other', amount: readAmount() || 0, date: state.form.date });
+}
+
+/** Opens a saved expense's receipt (from its details). */
+async function viewReceipt(id) {
+  const e = findExpense(id);
+  if (!e) return;
+  closeSheet();
+  try {
+    openViewer(await getReceiptSrc(id), e);
+  } catch (err) {
+    showToast('Couldn’t load the receipt: ' + err.message, { isError: true });
+  }
 }
 
 /**
@@ -2486,8 +2324,8 @@ function blobToBase64(blob) {
 }
 
 /**
- * The photo for an entry, as an image address: from the memory cache, or
- * the server (which only gives it to the entry's owner), decrypted here.
+ * The photo for an expense, as an image address: from the memory cache, or
+ * the server (which only gives it to the expense's owner), decrypted here.
  * Photos from before encryption arrive as plain JPEGs.
  */
 async function getReceiptSrc(id) {
@@ -2499,22 +2337,20 @@ async function getReceiptSrc(id) {
   return src;
 }
 
-/** Opens the receipt viewer: the photo on black with a warm glow, details in an ice card. */
+/** The receipt viewer: the photo on black, with what it was for underneath. */
 function openViewer(src, values) {
   const viewer = $('receipt-viewer');
   setChildren(viewer,
     h('div', { class: 'viewer-top' },
-      h('button', { type: 'button', class: 'btn btn-secondary btn-medium', onclick: () => viewer.close() }, icon('close', 18), 'Close')),
+      h('button', { type: 'button', class: 'btn btn-small', onclick: () => viewer.close() }, icon('close', 18, 2.4), 'Close')),
     h('h2', { class: 'visually-hidden', id: 'viewer-title' }, 'Receipt'),
-    h('div', { class: 'viewer-image-wrap' }, h('img', { src, alt: 'Receipt photo for ' + values.category + ', ' + rm(values.amount) })),
-    h('div', { class: 'ice' },
-      h('p', { class: 't' }, values.category + ', ' + rm(values.amount)),
-      h('p', { class: 'd' }, formatDay(values.date, true))));
+    h('div', { class: 'viewer-image-wrap' }, h('img', { src, alt: 'Receipt photo for ' + catLabel(values.category) + ', ' + rm(values.amount) })),
+    h('div', { class: 'cap' }, catLabel(values.category) + ', ' + rm(values.amount), h('p', { class: 'd' }, formatDay(values.date, true))));
   viewer.showModal();
 }
 
 // ===========================================================================
-// 13. Settings, Help, What the Developer Can See
+// 13. Settings
 // ===========================================================================
 
 /** The name shown in Settings and on statements: the one chosen, else Google's. */
@@ -2528,77 +2364,81 @@ function displayName() {
   return state.user.name || '';
 }
 
-/** One row in a Settings list: icon tile, words, a chevron. */
-function listRow(tileColour, iconName, label, help, onclick) {
-  return h('button', { type: 'button', class: 'list-row', onclick },
-    h('span', { class: 'tile ' + tileColour }, icon(iconName, 18)),
-    h('span', { class: 'grow' }, h('span', { class: 'k' }, label), help ? h('span', { class: 'help' }, help) : null),
-    h('span', { class: 'chevron' }, icon('next', 18)));
+/** One row in a Settings card: title, help, an optional value, and a chevron. */
+function setRow(label, help, onclick, value, options = {}) {
+  return h('button', { type: 'button', class: 'set-row', 'aria-haspopup': options.popup ? 'dialog' : null, onclick },
+    h('span', { class: 'grow' }, h('span', { class: 'k' }, label), help ? h('span', { class: 's' }, help) : null),
+    value ? h('span', { class: 'v' }, value) : null,
+    icon('next', 18, 2), );
 }
 
 /**
- * Draws Settings: the account card ("Encrypted on Your Phone"), Privacy
- * (Change Passphrase, New Recovery Code, Forget This Device, What the
- * Developer Can See), then Download Statement, Help and Tips, Privacy
- * Policy and Sign Out, and Delete Account. In the demo, rows that need a
- * real account say so; while locked, only what works without the key shows.
+ * Draws Settings: your name and email with "Encrypted on Your Phone", Theme,
+ * Currency and Download Statement, the Privacy rows, then Sign Out and
+ * Delete Account. In the demo, rows that need a real account say so.
  */
 function renderSettings() {
   const user = state.user || {};
   const name = displayName();
-  const locked = isLocked();
-  setWash(state.demo ? 'amber' : 'settings');
   const demoOnly = () => showToast('Sign in to use this. The demo has no passphrase.', { isError: true });
-
-  const account = h('div', { class: 'account-card' + (state.demo ? ' is-demo' : '') },
-    h('span', { class: 'avatar', 'aria-hidden': 'true' }, ((name || user.email || '?')[0]).toUpperCase()),
-    h('span', { class: 'who' },
-      h('span', { class: 'name' }, name || 'Add Your Name'),
-      h('span', { class: 'email' }, state.demo ? 'Not signed in' : user.email),
-      state.demo ? null : h('span', { class: 'lock-line' }, icon('lockSmall', 16), locked ? 'Encrypted, Locked on This Phone' : 'Encrypted on Your Phone')),
-    state.demo ? null : h('button', { type: 'button', class: 'link-button', 'aria-label': 'Edit your name', onclick: openNameSheet }, 'Edit'));
-
-  const privacy = h('div', { class: 'card list-card' },
-    h('h2', null, 'Privacy'),
-    h('div', null,
-      locked ? null : listRow('violet', 'key', 'Change Passphrase', null, state.demo ? demoOnly : () => startChangePassphrase()),
-      locked ? null : listRow('violet', 'refresh', 'New Recovery Code', 'Your old code will stop working.', state.demo ? demoOnly : () => startNewRecoveryCode()),
-      locked ? null : listRow('blue', 'phone', 'Forget This Device', 'Ask for the passphrase next time.', state.demo ? demoOnly : openForgetDeviceSheet),
-      listRow('blue', 'eye', 'What the Developer Can See', null, openDeveloperPage)));
-
-  const more = h('div', { class: 'card list-card plain' },
-    locked ? null : listRow('blue', 'download', 'Download Statement', null, () => openStatementSheet(currentMonth())),
-    listRow('violet', 'help', 'Help and Tips', null, openHelpSheet),
-    h('a', { class: 'list-row', href: 'privacy.html' },
-      h('span', { class: 'tile green' }, icon('file', 18)),
-      h('span', { class: 'grow' }, h('span', { class: 'k' }, 'Privacy Policy')),
-      h('span', { class: 'chevron' }, icon('next', 18))),
-    state.demo
-      ? listRow('amber', 'signOut', 'Exit Demo', null, () => exitDemo())
-      : listRow('amber', 'signOut', 'Sign Out', null, signOut));
-
-  const demoNotice = state.demo ? h('div', { class: 'notice notice-amber', role: 'status' },
-    icon('alert', 20), h('span', { class: 'text' }, 'Demo. Nothing you add is saved.'),
-    h('button', { type: 'button', class: 'btn btn-primary btn-small', onclick: () => exitDemo('') }, 'Sign In')) : null;
+  const themes = [['light', 'Light'], ['dark', 'Dark'], ['auto', 'Automatic']];
 
   setChildren($('screen-settings'),
-    h('div', { class: 'screen-head' }, screenTitle('settings-title', 'Settings', 'and Account')),
-    h('div', { class: 'screen-body' },
-      demoNotice,
-      account,
-      privacy,
-      more,
-      state.demo ? null : h('button', { type: 'button', class: 'btn btn-quiet-danger btn-block delete-account', onclick: openDeleteDataSheet },
-        icon('trash', 18), 'Delete Account')));
+    h('div', { class: 'settings-head' }, logo('mark'), h('h1', { id: 'settings-title' }, 'Settings')),
+    demoBanner(),
+    h('div', { class: 'account' },
+      h('div', { class: 'top' },
+        h('div', { style: 'min-width:0' }, h('p', { class: 'name' }, name || 'Add Your Name'), h('p', { class: 'email' }, state.demo ? 'Not signed in' : user.email)),
+        state.demo ? null : h('button', { type: 'button', class: 'round-btn small', 'aria-label': 'Edit name', 'aria-haspopup': 'dialog', onclick: openNameSheet }, icon('edit', 18, 2.2))),
+      state.demo ? null : h('span', { class: 'enc-badge' }, icon('lock', 16, 2.2), 'Encrypted on Your Phone'),
+      h('p', { class: 's' }, state.demo ? 'Sample data only. Nothing you add is kept.' : 'Your expenses are locked with your passphrase before they leave this phone.')),
+    h('h2', { class: 'section-label' }, 'Appearance'),
+    h('div', { class: 'theme-card' },
+      h('span', null, h('span', { class: 'k', id: 'theme-label', style: 'display:block' }, 'Theme'),
+        h('span', { class: 's' }, 'Automatic follows your phone’s light or dark setting.')),
+      h('div', { class: 'segmented', role: 'radiogroup', 'aria-labelledby': 'theme-label' },
+        themes.map(([value, label]) => h('button', {
+          type: 'button', role: 'radio', 'aria-checked': String(state.theme === value), 'data-key': 'theme-' + value,
+          onclick: () => { setTheme(value); keepFocus('theme-' + value); renderSettings(); },
+        }, label)))),
+    h('h2', { class: 'section-label' }, 'General'),
+    h('div', { class: 'set-card' },
+      setRow('Currency', 'Symbol shown before every amount.', openCurrencySheet, state.currency, { popup: true }),
+      setRow('Download Statement', 'A PDF of one month’s expenses.', () => openStatementSheet(currentMonth()), null, { popup: true })),
+    h('h2', { class: 'section-label' }, 'Privacy'),
+    h('div', { class: 'set-card' },
+      setRow('Change Passphrase', 'The phrase that unlocks and encrypts your data.', state.demo ? demoOnly : openChangePassphraseSheet, null, { popup: true }),
+      setRow('New Recovery Code', 'Your old code will stop working.', state.demo ? demoOnly : () => startNewRecoveryCode(), null, { popup: true }),
+      setRow('Forget This Device', 'Ask for the passphrase next time.', state.demo ? demoOnly : openForgetDeviceSheet, null, { popup: true }),
+      setRow('What the Developer Can See', 'Your email and how many expenses. Never your expenses.', openDeveloperSheet, null, { popup: true }),
+      h('a', { class: 'set-row', href: 'privacy.html' },
+        h('span', { class: 'grow' }, h('span', { class: 'k' }, 'Privacy Policy'), h('span', { class: 's' }, 'What is stored, where, and how to delete it.')),
+        icon('next', 18, 2))),
+    h('div', { class: 'end-buttons' },
+      state.demo
+        ? h('button', { type: 'button', class: 'btn btn-outline', onclick: () => exitDemo() }, 'Exit Demo')
+        : h('button', { type: 'button', class: 'btn btn-outline', 'aria-haspopup': 'dialog', onclick: openSignOutSheet }, 'Sign Out'),
+      state.demo ? null : h('button', { type: 'button', class: 'btn btn-danger-outline', 'aria-haspopup': 'dialog', onclick: openDeleteDataSheet }, 'Delete Account…')));
+  restoreFocus($('screen-settings'));
 }
 
-/**
- * "Your Name in Sen Tracker": the name shown in Settings and on statements.
- * It's kept on this device; the Google account name doesn't change.
- * Saving it empty goes back to the Google name.
- */
+/** Applies and remembers the theme ('light', 'dark' or 'auto'). */
+function setTheme(theme) {
+  state.theme = theme;
+  try { localStorage.setItem(THEME_KEY, theme); } catch (err) { /* storage blocked */ }
+  applyTheme();
+}
+
+/** Sets <html data-theme> and the browser bar colour to match. */
+function applyTheme() {
+  document.documentElement.dataset.theme = state.theme;
+  const dark = state.theme === 'dark' || (state.theme === 'auto' && matchMedia('(prefers-color-scheme: dark)').matches);
+  $('theme-color').setAttribute('content', dark ? '#18191c' : '#f3f3f8');
+}
+
+/** Edit Name: kept on this device; the Google account name doesn't change. */
 function openNameSheet() {
-  const input = h('input', { id: 'name-input', type: 'text', maxlength: '60', autocomplete: 'name', value: displayName(), 'aria-describedby': 'name-help' });
+  const input = h('input', { id: 'name-input', class: 'input', type: 'text', maxlength: '60', autocomplete: 'name', value: displayName(), 'aria-required': 'true' });
   const save = () => {
     const value = input.value.trim();
     try {
@@ -2610,43 +2450,55 @@ function openNameSheet() {
     showToast('Name saved');
   };
   input.addEventListener('keydown', (event) => { if (event.key === 'Enter') save(); });
-  fillSheet(
-    sheetHead('Your Name'),
-    h('div', { class: 'field' }, h('label', { class: 'field-label', for: 'name-input' }, 'Name'),
-      h('div', { class: 'input-box' }, input),
-      h('p', { class: 'help', id: 'name-help' }, "Shown in Settings and on your statements. Kept on this phone only. Your Google account name doesn't change.")),
+  fillSheet({ kind: 'dialog' },
+    sheetHead('Edit Name'),
+    h('div', { class: 'field' }, h('label', { class: 'field-label', for: 'name-input' }, 'Your Name ', h('span', { class: 'req', 'aria-hidden': 'true' }, '*')), input,
+      h('p', { class: 'field-help' }, 'Shown here and on your statements. Kept on this phone only.')),
     h('div', { class: 'sheet-actions' },
-      h('button', { type: 'button', class: 'btn btn-primary btn-block', onclick: save }, 'Save Name'),
-      h('button', { type: 'button', class: 'btn btn-secondary btn-block', onclick: closeSheet }, 'Cancel')));
+      h('button', { type: 'button', class: 'btn btn-outline', onclick: closeSheet }, 'Cancel'),
+      h('button', { type: 'button', class: 'btn btn-primary', onclick: save }, 'Save')));
   openSheet();
   input.focus();
   input.select();
 }
 
-/**
- * "Forget This Device?": low risk (nothing is deleted), so no typed
- * confirmation. Removes the remembered key and locks the app.
- */
+/** Currency: only the symbol changes; amounts are not converted. */
+function openCurrencySheet() {
+  fillSheet({ kind: 'sheet' },
+    sheetHead('Currency', 'Only the symbol changes. Amounts are not converted.'),
+    h('div', { class: 'radio-list', role: 'radiogroup', 'aria-label': 'Currency' },
+      CURRENCIES.map(([symbol, name]) => h('button', {
+        type: 'button', class: 'radio-row', role: 'radio', 'aria-checked': String(state.currency === symbol),
+        onclick: () => {
+          state.currency = symbol;
+          try { localStorage.setItem(CURRENCY_KEY, symbol); } catch (err) { /* storage blocked */ }
+          closeSheet();
+          renderSettings();
+          showToast('Amounts now show ' + symbol);
+        },
+      }, h('span', { class: 'grow' }, symbol + ' · ' + name), h('span', { class: 'radio', 'aria-hidden': 'true' })))));
+  openSheet();
+}
+
+/** "Forget This Device?": nothing is deleted, so no typed confirmation. */
 function openForgetDeviceSheet() {
-  fillSheet(
-    sheetHead('Forget This Device?', { noClose: true }),
-    h('p', { class: 'lede sheet-message' }, "You'll need your passphrase next time you open Sen Tracker on this phone. Nothing is deleted."),
+  fillSheet({ kind: 'dialog', role: 'alertdialog' },
+    sheetHead('Forget This Device?', 'You’ll be asked for your passphrase next time. Your expenses stay safe.'),
     h('div', { class: 'sheet-actions' },
+      h('button', { type: 'button', class: 'btn btn-outline', onclick: closeSheet }, 'Cancel'),
       h('button', {
-        type: 'button', class: 'btn btn-primary btn-block',
+        type: 'button', class: 'btn btn-danger',
         onclick: async () => {
           closeSheet();
           await SenVault.forget(state.user.email);
           lockApp();
-          showScreen('overview');
-          showToast('This phone no longer remembers your passphrase.');
+          startUnlock();
         },
-      }, 'Forget This Device'),
-      h('button', { type: 'button', class: 'btn btn-secondary btn-block', onclick: closeSheet }, 'Cancel')));
+      }, 'Forget')));
   openSheet();
 }
 
-/** Locks the app now: forgets the key in memory; entries wait, encrypted, until unlocked. */
+/** Locks the app now: forgets the key in memory; expenses wait, encrypted, until unlocked. */
 function lockApp() {
   state.storedRows = state.expenses.filter((e) => e.data && !e.legacy).map(toStoredRow);
   state.expenses = [];
@@ -2655,51 +2507,51 @@ function lockApp() {
   saveCache();
 }
 
+/** "Sign Out?": explains the expenses stay encrypted and what's needed to open them again. */
+function openSignOutSheet() {
+  fillSheet({ kind: 'dialog', role: 'alertdialog' },
+    sheetHead('Sign Out?', 'Your expenses stay encrypted. You’ll need to sign in with Google again to see them.'),
+    h('div', { class: 'sheet-actions' },
+      h('button', { type: 'button', class: 'btn btn-outline', onclick: closeSheet }, 'Cancel'),
+      h('button', { type: 'button', class: 'btn btn-primary', onclick: () => { closeSheet(); signOut(); } }, 'Sign Out')));
+  openSheet();
+}
+
 /**
- * "Delete Account": says exactly how much will go, and only allows the red
- * button once DELETE is typed. Removes every entry, photo and the key box,
- * and forgets this phone's key.
+ * "Delete Your Account?": removes every expense, photo and the key box, and
+ * forgets this phone's key. Only possible once DELETE is typed.
  */
 function openDeleteDataSheet() {
   const saved = savedExpenses();
-  const photos = saved.filter((e) => e.hasReceipt).length;
-  openTypeDeleteSheet({
-    title: 'Delete Account?',
-    message: "Your entries, receipt photos and passphrase will be deleted for good. You can't get them back.",
-    deleted: plural(saved.length, 'entry', 'entries') + ', ' + plural(photos, 'photo', 'photos'),
-    kept: 'Your Google account',
-    keepLabel: 'Keep My Account',
-    actionLabel: 'Delete Account',
+  openTypeToConfirm({
+    title: 'Delete Your Account?',
+    message: 'This removes all ' + plural(saved.length, 'expense', 'expenses') + ' and their receipt photos. It can’t be undone.',
+    word: 'DELETE',
+    actionLabel: 'Delete',
+    cancelLabel: 'Cancel',
     action: async () => {
-      if (state.expenses.some((e) => e.status === 'saving')) throw new Error('Some entries are still saving. Wait a few seconds and try again.');
+      if (state.expenses.some((e) => e.status === 'saving')) throw new Error('Some expenses are still saving. Wait a few seconds and try again.');
       await commitPendingDelete();
       const result = await callApi('deleteMyData');
       await SenVault.forget(state.user.email);
       closeSheet();
       clearUserData();
-      showSignIn('Your account was deleted: ' + plural(result.deletedRows, 'entry', 'entries') + ' and ' +
+      showSignIn('Your account was deleted: ' + plural(result.deletedRows, 'expense', 'expenses') + ' and ' +
         plural(result.deletedReceipts, 'photo', 'photos') + '.', 'info');
     },
   });
 }
 
 /**
- * A pop-up for anything that deletes for good: what goes and what stays,
- * side by side, and a button that stays dashed until DELETE is typed
- * (WCAG 3.3.4). Used by Delete Account and Start Fresh.
+ * A dialog for anything that deletes for good: the button stays off until
+ * the word (DELETE or ERASE) is typed (WCAG 3.3.4). options.keep adds a
+ * "What you keep" box.
  */
-function openTypeDeleteSheet(options) {
-  const input = h('input', { id: 'delete-confirm-input', class: 'mono', type: 'text', autocomplete: 'off', autocapitalize: 'characters', spellcheck: 'false' });
-  const box = h('div', { class: 'input-box' }, input);
-  const ready = h('span', { class: 'field-ok', role: 'status', hidden: true }, icon('check', 18, 2.6), 'Ready');
-  const error = h('div', { class: 'notice notice-red', role: 'alert', hidden: true });
-  const button = h('button', { type: 'button', class: 'btn btn-block', disabled: true }, options.actionLabel);
-  input.addEventListener('input', () => {
-    const ok = input.value.trim().toUpperCase() === 'DELETE';
-    button.disabled = !ok;
-    button.className = 'btn btn-block' + (ok ? ' btn-coral' : '');
-    ready.hidden = !ok;
-  });
+function openTypeToConfirm(options) {
+  const input = h('input', { id: 'confirm-input', class: 'input mono', type: 'text', autocomplete: 'off', autocapitalize: 'characters', spellcheck: 'false', placeholder: options.word });
+  const error = h('p', { class: 'note-box', role: 'alert', hidden: true });
+  const button = h('button', { type: 'button', class: 'btn btn-danger', disabled: true }, options.actionLabel);
+  input.addEventListener('input', () => { button.disabled = input.value.trim().toUpperCase() !== options.word; });
   button.addEventListener('click', async () => {
     button.disabled = true;
     button.textContent = 'Deleting…';
@@ -2707,71 +2559,49 @@ function openTypeDeleteSheet(options) {
     try {
       await options.action();
     } catch (err) {
-      setChildren(error, icon('alert', 20), h('span', { class: 'text' }, "Couldn't delete: " + err.message));
+      setChildren(error, icon('alert', 20), h('span', { class: 'text' }, 'Couldn’t delete: ' + err.message));
       error.hidden = false;
       button.disabled = false;
       button.textContent = options.actionLabel;
     }
   });
-  fillSheet(
-    sheetHead(options.title, { noClose: true }),
-    h('p', { class: 'lede sheet-message' }, options.message),
-    h('div', { class: 'pair' },
-      h('div', { class: 'pair-box' }, h('span', { class: 'k' }, 'Deleted'), h('span', { class: 'v' }, options.deleted)),
-      h('div', { class: 'pair-box' }, h('span', { class: 'k' }, 'Kept'), h('span', { class: 'v' }, options.kept))),
-    h('div', { class: 'field' }, h('label', { class: 'field-label', for: 'delete-confirm-input' }, 'Type DELETE to Confirm'), box, ready),
+  fillSheet({ kind: 'dialog', role: 'alertdialog' },
+    sheetHead(options.title, options.message),
+    options.keep ? h('div', { class: 'keep-box' }, h('b', null, 'What You Keep'), options.keep) : null,
+    h('div', { class: 'field' }, h('label', { class: 'field-label', for: 'confirm-input' }, 'Type ' + options.word + ' to Confirm'), input),
     error,
-    h('div', { class: 'sheet-actions' },
-      h('button', { type: 'button', class: 'btn btn-primary btn-block', onclick: options.onKeep || closeSheet }, options.keepLabel),
-      button));
-  $('sheet').classList.add('is-danger');
+    options.stacked
+      ? h('div', { class: 'sheet-actions stack' }, button, h('button', { type: 'button', class: 'btn btn-outline', onclick: options.onCancel || closeSheet }, options.cancelLabel))
+      : h('div', { class: 'sheet-actions' }, h('button', { type: 'button', class: 'btn btn-outline', onclick: options.onCancel || closeSheet }, options.cancelLabel), button));
   openSheet();
   input.focus();
 }
 
-/** "Help and Tips": short answers to the questions people ask most. */
-function openHelpSheet() {
-  const tips = [
-    ['Add in Seconds', 'Tap Add, type the amount, pick a category. The date and time are filled in for you.'],
-    ['Change or Delete', 'In History, tap an entry to edit it. To delete, tap Edit at the top and choose entries.'],
-    ['See Another Month', 'On Overview, tap Period to pick a day, month or year. In History, tap the month name.'],
-    ['Your Passphrase', 'It unlocks your entries on a new phone. Only you know it: nobody can reset it for you.'],
-    ['Your Recovery Code', 'If you forget your passphrase, the code lets you make a new one. Keep it somewhere away from this phone.'],
-    ['Works Offline', 'Entries you add without internet save as soon as you are back online.'],
-  ];
-  fillSheet(
-    sheetHead('Help and Tips'),
-    h('ul', { class: 'help-list sheet-list' }, tips.map(([t, d]) => h('li', null, h('b', null, t), h('span', { class: 'help' }, d)))),
-    h('button', { type: 'button', class: 'btn btn-secondary btn-block', onclick: closeSheet }, 'Close'));
-  openSheet();
-}
-
 /**
- * "What the Developer Can See": exactly what's stored, and who can read it,
- * as two real lists. Reached from Settings and Sign In.
+ * What the Developer Can See: what's readable on the server and what isn't,
+ * as two lists, with a link to the privacy policy.
  */
-function openDeveloperPage() {
-  const dialog = $('page-dialog');
-  const item = (colour, iconName, label) => h('li', null, h('span', { class: 'tile ' + colour }, icon(iconName, 18)), label);
-  setChildren(dialog,
-    h('div', { class: 'mesh', 'aria-hidden': 'true', style: '--top:#0a1638;--g1:rgba(143,240,255,.25);--g2:rgba(61,139,255,.18);--g3:rgba(122,61,255,.1)' }),
-    h('div', { class: 'inner' },
-      h('div', null, h('button', { type: 'button', class: 'btn btn-secondary btn-back', onclick: () => dialog.close() }, icon('back', 20), 'Back')),
-      h('h1', { class: 'title', id: 'page-title', style: '--sub-from:#8fd8ff' }, 'What the ', h('span', { class: 'sub' }, 'Developer Can See')),
-      h('p', { class: 'lede' }, "Exactly what's stored, and who can read it."),
-      h('section', { class: 'card see-list', 'aria-labelledby': 'see-1' },
-        h('h2', { id: 'see-1' }, icon('lock', 20), 'Encrypted, Only You'),
-        h('p', { class: 'help' }, "Encrypted on your phone with your passphrase before they're saved."),
-        h('ul', null, item('green', 'money', 'Amounts'), item('green', 'tag', 'Categories'), item('green', 'calendar', 'Dates and Times'),
-          item('green', 'noteLines', 'Notes'), item('green', 'image', 'Receipt Photos'))),
-      h('section', { class: 'card see-list', 'aria-labelledby': 'see-2' },
-        h('h2', { id: 'see-2' }, icon('eye', 20), 'The Developer Can See'),
-        h('p', { class: 'help' }, 'Needed to keep your account and entries in sync.'),
-        h('ul', null, item('blue', 'mail', 'Your Email'), item('blue', 'hash', 'How Many Entries'), item('blue', 'clock', 'When Each Was Created'),
-          item('blue', 'image', 'Receipt Photo Sizes'))),
-      h('a', { class: 'btn btn-secondary btn-block', href: CODE_URL, target: '_blank', rel: 'noopener' }, icon('external', 18), 'See the Public Code'),
-      h('p', { class: 'caption', style: 'text-align:center' }, 'Opens GitHub in your browser')));
-  dialog.showModal();
+function openDeveloperSheet() {
+  const item = (iconName, label, ok) => h('li', { class: 'see-item' },
+    h('span', { class: 'ic', 'aria-hidden': 'true' }, icon(iconName, 16, 2.2)),
+    h('span', { class: 'grow' }, label),
+    h('span', { class: 'mark', 'aria-hidden': 'true' }, icon(ok ? 'checkCircle' : 'xCircle', 20, 2)));
+  fillSheet({ kind: 'sheet' },
+    sheetHead([icon('shield', 20, 2.2), ' What the Developer Can See'], 'Everything else is encrypted on your phone.'),
+    h('section', { class: 'see-group can', 'aria-labelledby': 'can-see' },
+      h('h3', { id: 'can-see' }, icon('eye', 18, 2.2), 'Can See'),
+      h('ul', null,
+        item('user', 'That you signed in with Google, and your email address', true),
+        item('hash', 'How many expenses you have, and when each was added', true),
+        item('camera', 'The size of each receipt photo', true))),
+    h('section', { class: 'see-group cant', 'aria-labelledby': 'cant-see' },
+      h('h3', { id: 'cant-see' }, icon('eyeOff', 18, 2.2), 'Can’t See'),
+      h('ul', null,
+        item('receipt', 'Your expenses: amounts, categories, dates, notes and photos', false),
+        item('key', 'Your passphrase or recovery code', false))),
+    h('a', { class: 'link', href: 'privacy.html', style: 'align-self:center' }, 'Read the Privacy Policy'),
+    h('button', { type: 'button', class: 'btn btn-primary btn-big', onclick: closeSheet }, 'Got It'));
+  openSheet();
 }
 
 // ===========================================================================
@@ -2779,45 +2609,45 @@ function openDeveloperPage() {
 // ===========================================================================
 
 /**
- * "Download Statement" for a month. Shows the month (tap to change), how
- * many entries it has, and what the PDF contains. With no entries, an amber
- * notice says why and the button is dashed: "Nothing to Download".
+ * Download Statement: pick a month (the ones with expenses, newest first),
+ * then download its PDF.
  */
 function openStatementSheet(month) {
   SenStatement.load().catch(() => { /* tried again on Download */ });
-  const entries = savedExpenses().filter((e) => e.date.startsWith(month + '-'));
-  const unsaved = state.expenses.some((e) => e.status && e.date.startsWith(month + '-'));
-  const monthName = MONTHS[Number(month.slice(5)) - 1];
-  fillSheet(
-    sheetHead('Download Statement'),
-    h('button', {
-      type: 'button', class: 'pair-box', style: 'width:100%;text-align:left;color:inherit', 'aria-label': 'Month: ' + formatMonth(month) + ', ' + plural(entries.length, 'entry', 'entries') + '. Change month',
-      onclick: () => openPeriodSheet({ types: ['month'], value: { type: 'month', value: month }, onChoose: (p) => openStatementSheet(p.value) }),
-    }, h('span', { class: 'k' }, 'Month'),
-    h('span', { style: 'display:flex;justify-content:space-between;align-items:center;width:100%;gap:8px' },
-      h('span', { class: 'v' }, formatMonth(month)), h('span', { class: 'help' }, plural(entries.length, 'entry', 'entries'), ' ', icon('next', 16)))),
-    entries.length ? null : h('div', { class: 'notice notice-amber', role: 'status' }, icon('info', 20),
-      h('span', { class: 'text' }, 'No entries in ' + formatMonthShort(month) + '. Pick another month.')),
-    h('div', { class: 'statement-file inset' },
-      h('span', { class: 'pdf-tile', 'aria-hidden': 'true' }, icon('file', 18), 'PDF'),
-      h('div', null, h('p', { class: 'name' }, 'PDF Document'),
-        h('p', { class: 'help' }, 'Easy to print or share. Receipt photos are not included.' + (unsaved ? ' Entries not saved yet are left out.' : '')))),
-    entries.length
-      ? h('button', { type: 'button', class: 'btn btn-primary btn-block', onclick: () => downloadStatement(month, entries) }, icon('download', 18), 'Download ' + monthName)
-      : h('button', { type: 'button', class: 'btn btn-block', disabled: true }, 'Nothing to Download'));
+  const saved = savedExpenses();
+  const months = [...new Set(saved.map((e) => e.date.slice(0, 7)).concat(currentMonth()))].sort().reverse().slice(0, 12);
+  let chosen = months.includes(month) ? month : months[0];
+  const draw = () => {
+    const entries = saved.filter((e) => e.date.startsWith(chosen + '-'));
+    fillSheet({ kind: 'sheet' },
+      sheetHead('Download Statement'),
+      h('p', { class: 'field-label', id: 'stmt-month' }, 'Month'),
+      h('div', { class: 'radio-list', role: 'radiogroup', 'aria-labelledby': 'stmt-month', style: 'margin-top:-8px' },
+        months.map((m) => {
+          const n = saved.filter((e) => e.date.startsWith(m + '-')).length;
+          return h('button', {
+            type: 'button', class: 'radio-row', role: 'radio', 'aria-checked': String(m === chosen), 'data-key': 'm-' + m,
+            onclick: () => { chosen = m; keepFocus('m-' + m); draw(); },
+          }, h('span', { class: 'grow' }, formatMonth(m), h('span', { class: 's' }, plural(n, 'expense', 'expenses'))), h('span', { class: 'radio', 'aria-hidden': 'true' }));
+        })),
+      h('div', { class: 'pdf-line' }, h('span', { class: 'pdf-badge', 'aria-hidden': 'true' }, 'PDF'),
+        h('span', null, h('span', { class: 'k', style: 'display:block' }, 'PDF Document'), h('span', { class: 's' }, 'Light pages, ready to print or share. Receipt photos are not included.'))),
+      entries.length
+        ? h('button', { type: 'button', class: 'btn btn-primary btn-big', onclick: () => downloadStatement(chosen, entries) }, icon('download', 20, 2.2), 'Download ' + MONTHS[Number(chosen.slice(5)) - 1])
+        : h('button', { type: 'button', class: 'btn btn-big', disabled: true }, 'No Expenses in ' + MONTHS[Number(chosen.slice(5)) - 1]));
+    restoreFocus($('sheet'));
+  };
+  draw();
   openSheet();
 }
 
 /**
  * Makes the PDF (statement.js does the drawing), saves it to the phone, and
  * shows "Statement Ready" with Open and, where the phone supports it, Share.
- * Entries go in date order, oldest first, so it reads like a diary of the
- * month; last month's entries are passed for the "vs" comparisons.
  */
 async function downloadStatement(month, entries) {
   let pdf;
   try {
-    // Fonts and logo load once (they're stored by the service worker after).
     const resources = await SenStatement.load();
     const oldestFirst = (a, b) => (a.date !== b.date ? (a.date < b.date ? -1 : 1) : (a.time || '') < (b.time || '') ? -1 : 1);
     pdf = SenStatement.build({
@@ -2825,13 +2655,14 @@ async function downloadStatement(month, entries) {
       monthLabel: formatMonth(month),
       name: displayName(),
       email: state.demo ? 'Demo mode (sample data)' : state.user.email,
-      entries: entries.slice().sort(oldestFirst),
-      previousEntries: savedExpenses().filter((e) => e.date.startsWith(addMonths(month, -1) + '-')),
+      currency: state.currency,
+      currencyName: (CURRENCIES.find(([s]) => s === state.currency) || CURRENCIES[0])[1],
+      entries: entries.slice().sort(oldestFirst).map((e) => ({ ...e, category: catLabel(e.category) })),
       generatedAt: new Date(),
     }, resources);
   } catch (err) {
     console.error(err);
-    showToast("Couldn't make the statement. Check your connection and try again.", { isError: true });
+    showToast('Couldn’t make the statement. Check your connection and try again.', { isError: true });
     return;
   }
   const file = new File([pdf.bytes], pdf.fileName, { type: 'application/pdf' });
@@ -2842,41 +2673,38 @@ async function downloadStatement(month, entries) {
   link.remove();
 
   const canShare = navigator.canShare && navigator.canShare({ files: [file] });
-  fillSheet(
-    sheetHead('Statement Ready.'),
-    h('div', { class: 'statement-file inset' },
-      h('span', { class: 'pdf-tile ready', 'aria-hidden': 'true' }, icon('check', 18, 2.6), 'PDF'),
-      h('div', { style: 'min-width:0' }, h('p', { class: 'name' }, pdf.fileName),
-        h('p', { class: 'help' }, plural(pdf.pages, 'page', 'pages') + ' · saved to your downloads'))),
-    h('div', { class: canShare ? 'two-buttons' : 'sheet-actions' },
-      h('a', { class: 'btn btn-primary btn-block', href: url, target: '_blank', rel: 'noopener' }, icon('file', 18), 'Open'),
+  fillSheet({ kind: 'sheet' },
+    sheetHead('Statement Ready'),
+    h('div', { class: 'pdf-line' }, h('span', { class: 'pdf-badge', 'aria-hidden': 'true' }, 'PDF'),
+      h('span', { style: 'min-width:0' }, h('span', { class: 'k', style: 'display:block;overflow-wrap:anywhere' }, pdf.fileName),
+        h('span', { class: 's' }, plural(pdf.pages, 'page', 'pages') + ' · saved to your downloads'))),
+    h('div', { class: canShare ? 'sheet-actions' : 'sheet-actions stack' },
       canShare ? h('button', {
-        type: 'button', class: 'btn btn-secondary btn-block',
+        type: 'button', class: 'btn btn-outline',
         onclick: () => navigator.share({ files: [file], title: pdf.fileName }).catch(() => { /* cancelled */ }),
-      }, icon('share', 18), 'Share') : null));
+      }, icon('share', 18, 2.2), 'Share') : null,
+      h('a', { class: 'btn btn-primary', href: url, target: '_blank', rel: 'noopener' }, 'Open')));
 }
 
 // ===========================================================================
-// 15. Toast, notices and pop-ups
+// 15. Toast, sheets and dialogs
 // ===========================================================================
 
 /**
  * Shows the message above the tab bar. It stays up until it's closed or the
- * user leaves the screen. options.undo adds an Undo button; options.onClose
- * runs when the message goes away for any reason (used to send a waiting
- * delete); options.isError shows an error mark.
+ * user leaves the screen (WCAG 2.2.1). options.undo adds Undo;
+ * options.onClose runs when the message goes away for any reason (used to
+ * send a waiting delete); options.isError marks it as an error.
  */
 function showToast(message, options = {}) {
   hideToast();
   const toast = $('toast');
   state.toast = { onClose: options.onClose };
-  toast.classList.toggle('is-error', Boolean(options.isError));
   toast.setAttribute('role', options.isError ? 'alert' : 'status');
   setChildren(toast,
-    h('span', { class: 'toast-icon' }, icon(options.isError ? 'alert' : 'check', 16, 2.6)),
-    h('span', { class: 'toast-text' }, message),
-    options.undo ? h('button', { type: 'button', class: 'btn btn-primary btn-medium', onclick: options.undo }, 'Undo') : null,
-    h('button', { type: 'button', class: 'btn btn-secondary btn-icon', 'aria-label': 'Dismiss', onclick: hideToast }, icon('close', 18)));
+    h('span', { class: 'toast-text' }, options.isError ? h('span', { class: 'err' }, icon('alert', 16, 2.4), ' ') : null, message),
+    options.undo ? h('button', { type: 'button', class: 'undo', onclick: options.undo }, 'Undo') : null,
+    h('button', { type: 'button', class: 'x', 'aria-label': 'Dismiss', onclick: hideToast }, icon('close', 18, 2.4)));
   toast.hidden = false;
 }
 
@@ -2888,25 +2716,36 @@ function hideToast() {
   if (current && current.onClose) current.onClose();
 }
 
-/** The title row of a pop-up, with a close button unless options.noClose. */
-function sheetHead(title, options = {}) {
-  return h('div', { class: 'sheet-head' },
-    h('h2', { class: 'sheet-title', id: 'sheet-title' }, title),
-    options.noClose ? null : h('button', { type: 'button', class: 'btn btn-secondary btn-icon', 'aria-label': 'Close', onclick: closeSheet }, icon('close', 18)));
+/** A round × button that closes the sheet. */
+function closeButton() {
+  return h('button', { type: 'button', class: 'round-btn small', 'aria-label': 'Close', onclick: closeSheet }, icon('close', 18, 2.4));
 }
 
-/** Replaces the pop-up's content (one <dialog> is reused for every pop-up). */
-function fillSheet(...children) {
-  const sheet = $('sheet');
-  sheet.classList.remove('is-danger');
-  sheet.removeAttribute('role');
-  setChildren(sheet, h('div', { class: 'sheet-body' }, children));
+/** A sheet's title (with an optional line under it), and back / close buttons. */
+function sheetHead(title, sub, options = {}) {
+  return h('div', { class: 'sheet-head' },
+    h('div', { class: 't' },
+      options.back ? h('button', { type: 'button', class: 'round-btn small', 'aria-label': 'Back', onclick: options.back, style: 'margin:-6px 0' }, icon('back', 18, 2.4)) : null,
+      h('div', null, h('h2', { class: 'sheet-title', id: 'sheet-title', style: 'display:flex;align-items:center;gap:8px' }, title),
+        sub ? h('p', { class: 'sheet-sub' }, sub) : null)),
+    options.noClose ? null : closeButton());
 }
 
 /**
- * Opens the pop-up. Tapping the dim area around it closes it, like most
- * apps: a tap on the backdrop is reported as a tap on the <dialog> itself,
- * outside its box.
+ * Replaces the pop-up's content. kind 'sheet' rises from the bottom with a
+ * grip; 'dialog' sits in the middle. role 'alertdialog' for questions that
+ * need an answer.
+ */
+function fillSheet(opts, ...children) {
+  const sheet = $('sheet');
+  sheet.classList.toggle('is-dialog', opts.kind === 'dialog');
+  if (opts.role) sheet.setAttribute('role', opts.role); else sheet.removeAttribute('role');
+  setChildren(sheet, h('div', { class: 'sheet-grip', 'aria-hidden': 'true' }), h('div', { class: 'sheet-body' }, children));
+}
+
+/**
+ * Opens the pop-up. Tapping the dimmed area around it closes it: a tap on
+ * the backdrop is reported as a tap on the <dialog> itself, outside its box.
  */
 function openSheet() {
   const sheet = $('sheet');
@@ -2921,9 +2760,9 @@ function openSheet() {
   }
 }
 
-/** Closes the pop-up, the receipt viewer and the full-screen page if they're open. */
+/** Closes the pop-up and the receipt viewer if they're open. */
 function closeSheet() {
-  for (const id of ['sheet', 'receipt-viewer', 'page-dialog']) if ($(id).open) $(id).close();
+  for (const id of ['sheet', 'receipt-viewer']) if ($(id).open) $(id).close();
 }
 
 // Start once every script (including passphrase.js) has loaded.

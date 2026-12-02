@@ -1,25 +1,25 @@
 // passphrase.js — the screens around encryption.
 //
-//   First sign-in, for everyone:
-//     Create Your Passphrase → Your Recovery Code → (existing users only)
-//     Securing Your Data → Overview
+//   First sign-in, for everyone (Step 1 to 3):
+//     Create Your Passphrase → Your Recovery Code → You're All Set
+//     (existing users' older expenses are encrypted during step 3)
 //   New phone, or signed out with "Remember on This Device" off:
-//     Overview and History show "Unlock Sen Tracker" until the passphrase is typed.
+//     Unlock Your Expenses (passphrase)
 //   Passphrase forgotten:
-//     Use Recovery Code Instead → Choose a New Passphrase → Unlocked
+//     Use Recovery Code → Choose a New Passphrase
 //   Both forgotten:
-//     Forgot Both? → type DELETE → Start Fresh → Create Your Passphrase
+//     Forgot Both? → type ERASE → Create Your Passphrase
 //   Settings:
-//     Change Passphrase, New Recovery Code, Forget This Device (in app.js)
+//     Change Passphrase and New Recovery Code (pop-ups); Forget This Device
+//     is in app.js.
 //
-// The steps draw into #vault-screen, a full screen with no tab bar. The
-// current step lives in state.flow: {kind, step, ...}. The maths is in
-// crypto.js (SenVault); this file only draws and moves between steps.
+// The full-screen steps draw into #vault-screen (no tab bar). The current
+// step lives in state.flow: {kind, step, ...}. The maths is in crypto.js
+// (SenVault); this file only draws and moves between steps.
 
 'use strict';
 
 state.flow = null;
-state.lockDraft = { show: false, error: '' };
 
 // ---------------------------------------------------------------------------
 // Starting each flow
@@ -27,37 +27,25 @@ state.lockDraft = { show: false, error: '' };
 
 /**
  * First sign-in since encryption arrived (or a brand-new user, or after
- * Start Fresh): make a passphrase. Does nothing if a flow is already on screen.
+ * Start Fresh): make a passphrase. Does nothing if a flow is already showing.
  */
 function startSetup() {
   if (state.demo) return;
-  if (!state.flow) state.flow = { kind: 'setup', step: 'create' };
+  if (!state.flow || state.flow.kind !== 'setup') state.flow = { kind: 'setup', step: 'create' };
   showVault();
 }
 
-/** "Finish Securing" on Overview: encrypt entries saved before encryption. */
+/** "Secure Now" on Home: encrypt expenses saved before encryption. */
 function startSecuring() {
-  state.flow = { kind: 'secure', step: 'securing', done: 0 };
+  state.flow = { kind: 'secure', step: 'secure', done: 0 };
   showVault();
   runSecuring();
 }
 
-/** Settings → Change Passphrase. Asks for the current one first unless it was just typed. */
-function startChangePassphrase() {
-  state.flow = { kind: 'change', step: state.vault.raw ? 'new-pass' : 'confirm', raw: state.vault.raw };
-  showVault();
-}
-
-/** Settings → New Recovery Code. Asks for the passphrase first unless it was just typed. */
-function startNewRecoveryCode() {
-  state.flow = { kind: 'new-code', step: state.vault.raw ? 'code' : 'confirm', raw: state.vault.raw };
-  if (state.flow.step === 'code') state.flow.code = SenVault.makeRecoveryCode();
-  showVault();
-}
-
-/** Locked → Use Recovery Code Instead. */
-function startRecovery() {
-  state.flow = { kind: 'recover', step: 'recover-code' };
+/** The entries are locked on this phone: ask for the passphrase. */
+function startUnlock() {
+  if (state.flow && state.flow.kind === 'unlock' && !$('vault-screen').hidden) return;
+  state.flow = { kind: 'unlock', step: 'unlock' };
   showVault();
 }
 
@@ -72,8 +60,8 @@ function showVault() {
   window.scrollTo(0, 0);
 }
 
-/** Leaves the flow for a screen of the app. */
-function finishFlow(screen = 'overview') {
+/** Leaves the flow for Home (or another screen of the app). */
+function finishFlow(screen = 'home') {
   state.flow = null;
   state.screen = screen;
   showScreen(screen);
@@ -83,11 +71,9 @@ function finishFlow(screen = 'overview') {
 function renderVault() {
   const flow = state.flow;
   if (!flow) return;
-  setWash('vault'); // a step can choose another (success, amber)
   const steps = {
-    create: renderCreateStep, code: renderCodeStep, securing: renderSecuringStep, secured: renderSecuredStep,
-    'secure-error': renderSecureErrorStep, confirm: renderConfirmStep, 'new-pass': renderNewPassStep,
-    'recover-code': renderRecoverCodeStep, recovered: renderRecoveredStep,
+    create: renderCreateStep, code: renderCodeStep, secure: renderSecureStep,
+    unlock: renderUnlockStep, 'unlock-code': renderUnlockCodeStep, 'new-pass': renderNewPassStep,
   };
   setChildren($('vault-screen'), steps[flow.step]());
   const first = $('vault-screen').querySelector('[data-autofocus]');
@@ -98,80 +84,69 @@ function renderVault() {
 // Pieces shared by the steps
 // ---------------------------------------------------------------------------
 
-/** The top row: a Back pill, or nothing. */
+/** The top row: a Back button (if there's somewhere to go back to) and the logo. */
 function vaultTop(onBack) {
   return h('div', { class: 'vault-top' },
-    onBack ? h('button', { type: 'button', class: 'btn btn-secondary btn-back', onclick: onBack }, icon('back', 20), 'Back') : h('span'));
+    onBack ? h('button', { type: 'button', class: 'round-btn', 'aria-label': 'Back', onclick: onBack }, icon('back', 20, 2.2)) : null,
+    logo());
 }
 
 /**
- * A passphrase (or code) field with a Show/Hide button and room for an
- * error under it. Returns {el, input, setError, clearError}. The error is
- * written in words with an icon and a thicker coral border, so it doesn't
- * rely on colour (WCAG 1.4.1, 3.3.1).
+ * A passphrase (or code) field with an eye button to show what's typed.
+ * Returns {el, input}. Errors are shown in a box below the fields
+ * (errorBox), so one message can cover both passphrase fields.
  */
 function secretField(options) {
   const input = h('input', {
-    id: options.id, type: options.plain ? 'text' : 'password', autocomplete: options.autocomplete || 'off',
-    class: options.mono ? 'mono' : null, spellcheck: 'false', autocapitalize: options.mono ? 'characters' : 'none',
-    'aria-describedby': (options.help ? options.id + '-help ' : '') + options.id + '-error',
+    id: options.id, class: 'input has-eye' + (options.mono ? ' mono' : ''), type: options.mono ? 'text' : 'password',
+    autocomplete: options.autocomplete || 'off', spellcheck: 'false', autocapitalize: options.mono ? 'characters' : 'none',
+    'aria-describedby': (options.help ? options.id + '-help ' : '') + (options.errorId || ''),
     'data-autofocus': options.autofocus ? 'true' : null, placeholder: options.placeholder || null,
   });
-  const box = h('div', { class: 'input-box' }, input);
-  if (!options.plain) {
-    const toggle = h('button', { type: 'button', class: 'link-button', 'aria-pressed': 'false', 'aria-label': 'Show ' + options.label.toLowerCase() }, 'Show');
-    toggle.addEventListener('click', () => {
-      const show = input.type === 'password';
-      input.type = show ? 'text' : 'password';
-      toggle.textContent = show ? 'Hide' : 'Show';
-      toggle.setAttribute('aria-pressed', String(show));
-    });
-    box.append(toggle);
-  }
-  const error = h('p', { class: 'field-error', id: options.id + '-error', role: 'alert', hidden: true });
+  const eye = h('button', { type: 'button', class: 'eye', 'aria-pressed': 'false', 'aria-label': 'Show ' + options.label.toLowerCase() }, icon('eye', 20, 2));
+  eye.addEventListener('click', () => {
+    const show = input.type === 'password';
+    input.type = show ? 'text' : 'password';
+    eye.setAttribute('aria-pressed', String(show));
+    setChildren(eye, icon(show ? 'eyeOff' : 'eye', 20, 2));
+  });
+  if (options.mono) eye.hidden = true;
   const el = h('div', { class: 'field' },
     h('label', { class: 'field-label', for: options.id }, options.label),
-    options.help ? h('span', { class: 'help', id: options.id + '-help' }, options.help) : null,
-    box, options.after || null, error);
+    h('div', { class: 'input-wrap' }, input, eye),
+    options.help ? h('span', { class: 'field-help', id: options.id + '-help' }, options.help) : null);
+  return { el, input };
+}
+
+/** A red box for what's wrong; hidden until there's something to say. */
+function errorBox(id) {
+  const box = h('p', { id, class: 'note-box', role: 'alert', hidden: true });
   return {
-    el, input,
-    setError(message) {
-      setChildren(error, icon('alert', 18), h('span', null, message));
-      error.hidden = false;
-      box.classList.add('is-invalid');
-      input.setAttribute('aria-invalid', 'true');
-    },
-    clearError() {
-      error.hidden = true;
-      box.classList.remove('is-invalid');
-      input.removeAttribute('aria-invalid');
-    },
+    el: box,
+    show(message) { setChildren(box, icon('alert', 20, 2.2), h('span', { class: 'text' }, message)); box.hidden = false; },
+    hide() { box.hidden = true; },
   };
 }
 
 /** The "Remember on This Device" switch (on by default). Reads and writes state.remember. */
-function rememberToggle() {
-  const state_ = h('span', { class: 'state', 'aria-hidden': 'true' }, state.remember ? 'On' : 'Off');
-  const sw = h('button', { type: 'button', class: 'switch', role: 'switch', 'aria-checked': String(state.remember), 'aria-label': 'Remember on This Device' }, h('span'));
+function rememberSwitch() {
+  const sw = h('button', { type: 'button', class: 'switch', role: 'switch', 'aria-checked': String(state.remember), 'aria-labelledby': 'remember-label', 'aria-describedby': 'remember-help' }, h('span'));
   sw.addEventListener('click', () => {
     state.remember = !state.remember;
     sw.setAttribute('aria-checked', String(state.remember));
-    state_.textContent = state.remember ? 'On' : 'Off';
   });
-  return h('div', { class: 'toggle-row' },
-    h('span', { class: 'grow' }, h('span', { class: 'k', style: 'font-size:15px;font-weight:600' }, 'Remember on This Device'),
-      h('span', { class: 'help' }, "You won't need to type it again on this phone.")),
-    state_, sw);
+  return h('div', { class: 'switch-card' },
+    h('span', { class: 'grow' }, h('span', { class: 'k', id: 'remember-label' }, 'Remember on This Device'),
+      h('span', { class: 's', id: 'remember-help' }, 'You won’t need to type it again here.')),
+    sw);
 }
 
-/** The warning that nobody can recover the entries without the passphrase or code. */
-function noRecoveryNotice(tone, words) {
-  return h('div', { class: 'notice notice-' + tone, role: tone === 'red' ? 'alert' : 'status' },
-    icon('alert', 20),
-    h('span', { class: 'text' }, h('b', null, words || "Without your passphrase or recovery code, your entries can't be recovered."), ' Not even by the developer.'));
+/** The quiet warning that nobody can recover the expenses without the passphrase or code. */
+function warnLine(words) {
+  return h('p', { class: 'warn-line' }, icon('warn', 16, 2), h('span', null, words));
 }
 
-/** Saves the unlocked key on this device (or forgets it) as the switch says. */
+/** Saves the unlocked key on this device (or forgets it), as the switch says. */
 async function applyRemember(raw, keyId) {
   if (state.demo || !state.user) return;
   if (state.remember) {
@@ -182,173 +157,119 @@ async function applyRemember(raw, keyId) {
 }
 
 /**
- * After unlocking: decrypt the entries that were waiting, send a delete
- * left over from before, and refresh from the server.
+ * After unlocking: decrypt the expenses that were waiting, send a delete
+ * left over from before, go Home and refresh from the server.
  */
 async function afterUnlock() {
   const rows = state.storedRows || [];
   state.storedRows = null;
-  state.lockDraft = { show: false, error: '' };
   await applyRows(rows);
+  state.hasLoaded = true;
   sendLeftoverDelete();
-  renderAll();
+  finishFlow('home');
   loadExpenses();
 }
 
-// ---------------------------------------------------------------------------
-// Create Your Passphrase (and Choose a New Passphrase)
-// ---------------------------------------------------------------------------
+/** Plain words for an error from the server or the network. */
+function failureWords(err, what) {
+  return err.code === 'NETWORK'
+    ? 'Couldn’t reach the server. Check your internet, then try again. ' + what
+    : 'Something went wrong: ' + err.message;
+}
 
 /**
- * Two fields, the rule stated before typing (WCAG 3.3.2), a strength word,
- * and a button that says why it's off until both are right. Length is the
- * only rule (at least 12 characters, NIST 800-63B). Paste and password
- * managers work (autocomplete="new-password").
+ * Two passphrase fields with the rule stated before typing (WCAG 3.3.2).
+ * Length is the only rule: at least 12 characters (NIST 800-63B). Paste and
+ * password managers work (autocomplete="new-password"). The button says why
+ * it's off until something is typed; mistakes are explained after Continue.
+ * Returns {els, button, run(onValid)}.
  */
-function passphraseForm(options) {
-  const strengthBars = h('span', { class: 'bars', 'aria-hidden': 'true' }, h('span'), h('span'), h('span'), h('span'));
-  const strengthWord = h('span', { class: 'word' });
-  const strength = h('div', { class: 'strength', hidden: true }, strengthBars, strengthWord);
-  const first = secretField({ id: 'pass-new', label: options.newLabel || 'Passphrase', help: options.help || 'At least 12 characters. A short sentence works.', autocomplete: 'new-password', after: strength, autofocus: true });
-  const matchOk = h('p', { class: 'field-ok', role: 'status', hidden: true }, icon('check', 18, 2.6), 'Both match');
-  const second = secretField({ id: 'pass-confirm', label: options.confirmLabel || 'Confirm Passphrase', autocomplete: 'new-password', after: matchOk });
-  const failure = h('div', { class: 'notice notice-red', role: 'alert', hidden: true });
-  const button = h('button', { type: 'submit', class: 'btn btn-block' });
+function passphrasePair(options) {
+  const first = secretField({ id: 'pass-new', label: options.newLabel || 'Passphrase', autocomplete: 'new-password', autofocus: true, help: 'At least 12 characters. A short sentence works.', errorId: 'pass-error' });
+  const second = secretField({ id: 'pass-confirm', label: options.confirmLabel || 'Confirm Passphrase', autocomplete: 'new-password', errorId: 'pass-error' });
+  const error = errorBox('pass-error');
+  const button = h('button', { type: 'submit', class: 'btn btn-primary btn-big btn-block' });
   let busy = false;
-  let leftFirst = false;
-  let leftSecond = false;
-
-  /** Updates the meter, the messages and the button as the user types. */
   const update = () => {
+    const empty = !first.input.value;
+    button.disabled = empty || busy;
+    button.textContent = busy ? (options.busyLabel || 'Saving…') : empty ? 'Type a Passphrase First' : options.buttonLabel;
+  };
+  for (const f of [first, second]) f.input.addEventListener('input', () => { error.hide(); f.input.removeAttribute('aria-invalid'); update(); });
+  update();
+  /** Checks the two fields; returns the passphrase or null after showing what's wrong. */
+  const check = () => {
     const a = first.input.value;
     const b = second.input.value;
-    const s = SenVault.strength(a);
-    strength.hidden = !a;
-    strengthBars.querySelectorAll('span').forEach((bar, i) => bar.classList.toggle('on', i < s.level));
-    strengthWord.textContent = 'Strength: ' + s.word;
     const length = [...a].length;
-    const tooShort = length > 0 && length < SenVault.MIN_PASSPHRASE;
-    if (tooShort && (leftFirst || b)) first.setError('Too short. Use at least ' + SenVault.MIN_PASSPHRASE + ' characters. You have ' + length + '.');
-    else first.clearError();
-    const mismatch = b && a !== b && (leftSecond || b.length >= a.length);
-    if (mismatch) second.setError("These don't match. Tap Show to check both.");
-    else second.clearError();
-    matchOk.hidden = !(b && a === b && !tooShort);
-    let label = options.buttonLabel;
-    let ok = false;
-    if (!a) label = 'Type a Passphrase First';
-    else if (length < SenVault.MIN_PASSPHRASE) label = 'Passphrase Too Short';
-    else if (!b) label = 'Confirm Your Passphrase';
-    else if (a !== b) label = "Passphrases Don't Match";
-    else ok = true;
-    if (busy) { label = options.busyLabel || 'Saving…'; ok = false; }
-    button.textContent = label;
-    button.disabled = !ok;
-    button.className = 'btn btn-block' + (ok ? ' btn-primary' : '');
-  };
-  first.input.addEventListener('input', update);
-  second.input.addEventListener('input', update);
-  first.input.addEventListener('blur', () => { leftFirst = true; update(); });
-  second.input.addEventListener('blur', () => { leftSecond = true; update(); });
-
-  const form = h('form', { class: 'vault-main', novalidate: true },
-    h('h1', { class: 'title' }, options.title1, ' ', h('span', { class: 'sub' }, options.title2)),
-    options.step ? h('p', { class: 'step' }, options.step) : null,
-    options.lede ? h('p', { class: 'lede' }, options.lede) : null,
-    options.accepted ? h('p', { class: 'field-ok', style: 'padding:0 8px', role: 'status' }, icon('check', 18, 2.6), options.accepted) : null,
-    h('div', { class: 'card card-pad' }, first.el, second.el),
-    options.warning ? noRecoveryNotice('amber') : null,
-    failure,
-    h('div', { class: 'spacer' }),
-    rememberToggle(),
-    button);
-  form.addEventListener('submit', async (event) => {
-    event.preventDefault();
-    if (button.disabled) return;
-    busy = true;
-    failure.hidden = true;
-    update();
-    try {
-      await options.onSubmit(first.input.value);
-    } catch (err) {
-      busy = false;
-      update();
-      setChildren(failure, icon('alert', 20), h('span', { class: 'text' }, err.code === 'NETWORK'
-        ? "Couldn't reach the server. Check your internet, then try again. Nothing was changed."
-        : 'Something went wrong: ' + err.message));
-      failure.hidden = false;
+    if (length < SenVault.MIN_PASSPHRASE) {
+      first.input.setAttribute('aria-invalid', 'true');
+      error.show('Use at least ' + SenVault.MIN_PASSPHRASE + ' characters. You have ' + length + '.');
+      first.input.focus();
+      return null;
     }
-  });
-  update();
-  return form;
+    if (a !== b) {
+      second.input.setAttribute('aria-invalid', 'true');
+      error.show(b ? 'These don’t match. Tap the eye to check both.' : 'Type your passphrase again to confirm it.');
+      second.input.focus();
+      return null;
+    }
+    return a;
+  };
+  return {
+    els: [first.el, second.el, error.el],
+    button,
+    async run(onValid) {
+      const passphrase = check();
+      if (!passphrase) return;
+      busy = true;
+      update();
+      try {
+        await onValid(passphrase);
+      } catch (err) {
+        busy = false;
+        update();
+        if (!err.quiet) error.show(failureWords(err, 'Nothing was changed.'));
+      }
+    },
+  };
 }
 
-/** Step: Create Your Passphrase (first sign-in, or after Start Fresh). */
+// ---------------------------------------------------------------------------
+// Step 1 of 3: Create Your Passphrase
+// ---------------------------------------------------------------------------
+
 function renderCreateStep() {
-  return [
-    vaultTop(() => { state.flow = null; clearUserData(); showSignIn('You have signed out.', 'info'); }),
-    passphraseForm({
-      title1: 'Create Your', title2: 'Passphrase',
-      lede: 'Every entry is encrypted on this phone.',
-      buttonLabel: 'Create Passphrase', busyLabel: 'Creating…', warning: true,
-      onSubmit: async (passphrase) => {
-        const vault = await SenVault.create(passphrase);
-        Object.assign(state.flow, { step: 'code', vault, code: vault.code, saved: false });
-        renderVault();
-      },
-    }),
-  ];
-}
-
-/** Step: Choose a New Passphrase (after the recovery code, or Settings → Change Passphrase). */
-function renderNewPassStep() {
-  const flow = state.flow;
-  const recovering = flow.kind === 'recover';
-  return [
-    vaultTop(() => (recovering ? finishFlow('overview') : finishFlow('settings'))),
-    passphraseForm({
-      title1: recovering ? 'Choose a New' : 'Change Your', title2: 'Passphrase',
-      step: recovering ? 'Step 2 of 2' : null,
-      accepted: recovering ? 'Code accepted.' : null,
-      newLabel: 'New Passphrase', confirmLabel: 'Confirm New Passphrase', help: 'At least 12 characters.',
-      buttonLabel: 'Save New Passphrase',
-      onSubmit: async (passphrase) => {
-        const box = await SenVault.withNewPassphrase(state.keys, flow.raw, passphrase);
-        await callApi('setKeys', { box, replace: true });
-        state.keys = box;
-        const key = await SenVault.importDataKey(flow.raw, false);
-        state.vault = { key, keyId: SenVault.boxKeyId(box), raw: flow.raw };
-        await applyRemember(flow.raw, state.vault.keyId);
-        saveCache();
-        if (recovering) {
-          flow.step = 'recovered';
-          await afterUnlock();
-          renderVault();
-        } else {
-          finishFlow('settings');
-          showToast('Passphrase changed. Use the new one from now on.');
-        }
-      },
-    }),
-  ];
+  const pair = passphrasePair({ buttonLabel: 'Continue', busyLabel: 'Creating…' });
+  const form = h('form', { class: 'vault-main', novalidate: true },
+    h('p', { class: 'step' }, 'Step 1 of 3'),
+    h('h1', { class: 'v-title' }, 'Create Your Passphrase'),
+    h('p', { class: 'v-lede' }, 'It encrypts every expense on this phone.'),
+    pair.els,
+    rememberSwitch(),
+    warnLine('No one can recover your expenses without your passphrase or recovery code.'),
+    h('div', { class: 'spacer' }),
+    pair.button);
+  form.addEventListener('submit', (event) => {
+    event.preventDefault();
+    pair.run(async (passphrase) => {
+      const vault = await SenVault.create(passphrase);
+      Object.assign(state.flow, { step: 'code', vault, code: vault.code, saved: false });
+      renderVault();
+    });
+  });
+  return [vaultTop(() => { state.flow = null; clearUserData(); showSignIn('You have signed out.', 'info'); }), form];
 }
 
 // ---------------------------------------------------------------------------
-// Your Recovery Code
+// Step 2 of 3: Your Recovery Code
 // ---------------------------------------------------------------------------
 
-/**
- * Six groups of four, with no look-alike characters, in plain monospace.
- * Copy and Download help save it; Continue stays off until "I've Saved My
- * Recovery Code" is ticked (a forcing function). Continue then saves the
- * key box on the server.
- */
-function renderCodeStep() {
-  const flow = state.flow;
-  const groups = SenVault.codeGroups(flow.code);
-  const formatted = groups.join('-');
-  const status = h('p', { class: 'field-ok', role: 'status', style: 'margin-top:-4px;padding:0 8px;font-size:14px' });
-  const copy = h('button', { type: 'button', class: 'btn btn-secondary btn-block' }, icon('copy', 18), 'Copy');
+/** Copy and Download buttons for a recovery code, with a status line. */
+function codeSavers(code) {
+  const formatted = SenVault.codeGroups(code).join('-');
+  const status = h('p', { class: 'copy-status', role: 'status' });
+  const copy = h('button', { type: 'button', class: 'btn btn-outline' }, 'Copy');
   copy.addEventListener('click', async () => {
     try {
       await navigator.clipboard.writeText(formatted);
@@ -356,15 +277,15 @@ function renderCodeStep() {
       status.style.color = '';
       status.textContent = 'Code copied. Paste it somewhere safe.';
     } catch (err) {
-      status.style.color = 'var(--error)';
-      status.textContent = "Couldn't copy. Write the code down or use Download.";
+      status.style.color = 'var(--err)';
+      status.textContent = 'Couldn’t copy. Write the code down or use Download.';
     }
   });
-  const download = h('button', { type: 'button', class: 'btn btn-secondary btn-block' }, icon('download', 18), 'Download');
+  const download = h('button', { type: 'button', class: 'btn btn-outline' }, 'Download');
   download.addEventListener('click', () => {
     const text = 'Sen Tracker recovery code\n\n' + formatted + '\n\n' +
       'If you forget your passphrase, this code lets you choose a new one.\n' +
-      'Keep it somewhere away from your phone. Anyone with it and your Google sign-in can read your entries.\n\n' +
+      'Keep it somewhere away from your phone.\n\n' +
       (state.user && state.user.email ? 'Account: ' + state.user.email + '\n' : '') + 'Made: ' + formatDay(today(), true) + '\n';
     const url = URL.createObjectURL(new Blob([text], { type: 'text/plain' }));
     const link = h('a', { href: url, download: 'sen-tracker-recovery-code.txt', hidden: true });
@@ -375,83 +296,75 @@ function renderCodeStep() {
     status.style.color = '';
     status.textContent = 'Saved to your downloads. Move it somewhere safe.';
   });
+  return { copy, download, status };
+}
 
+/**
+ * Six groups of four, with no look-alike characters, in monospace. Continue
+ * stays off until "I've saved my recovery code" is ticked; it then saves the
+ * key box on the server.
+ */
+function renderCodeStep() {
+  const flow = state.flow;
+  const groups = SenVault.codeGroups(flow.code);
+  const savers = codeSavers(flow.code);
   const tick = h('button', { type: 'button', class: 'checkline', role: 'checkbox', 'aria-checked': String(Boolean(flow.saved)) },
-    h('span', { class: 'checkbox', 'aria-hidden': 'true' }, flow.saved ? icon('check', 16, 3) : null), "I've Saved My Recovery Code");
-  const failure = h('div', { class: 'notice notice-red', role: 'alert', hidden: true });
-  const button = h('button', { type: 'button', class: 'btn btn-block' });
+    h('span', { class: 'checkbox', 'aria-hidden': 'true' }), 'I’ve saved my recovery code');
+  const error = errorBox('code-error');
+  const button = h('button', { type: 'button', class: 'btn btn-primary btn-big btn-block' });
   const update = (busy) => {
     tick.setAttribute('aria-checked', String(Boolean(flow.saved)));
     setChildren(tick.querySelector('.checkbox'), flow.saved ? icon('check', 16, 3) : null);
     button.disabled = !flow.saved || busy;
-    button.className = 'btn btn-block' + (flow.saved && !busy ? ' btn-primary' : '');
     button.textContent = busy ? 'Saving…' : !flow.saved ? 'Save Your Code First' : flow.failed ? 'Try Again' : 'Continue';
   };
   tick.addEventListener('click', () => { flow.saved = !flow.saved; update(false); });
   button.addEventListener('click', async () => {
     update(true);
-    failure.hidden = true;
+    error.hide();
     try {
-      await saveCodeStep();
+      await saveFirstKeyBox();
     } catch (err) {
       flow.failed = true;
       update(false);
-      setChildren(failure, icon('alert', 20), h('span', { class: 'text' }, err.code === 'NETWORK'
-        ? "Couldn't reach the server. Check your internet, then try again. Your code is still the one above."
-        : 'Something went wrong: ' + err.message));
-      failure.hidden = false;
+      error.show(failureWords(err, 'Your code is still the one above.'));
     }
   });
   update(false);
-
   return [
-    vaultTop(flow.kind === 'new-code' ? () => finishFlow('settings') : null),
+    vaultTop(() => { flow.step = 'create'; renderVault(); }),
     h('div', { class: 'vault-main' },
-      h('h1', { class: 'title' }, flow.kind === 'new-code' ? 'Your New ' : 'Your ', h('span', { class: 'sub' }, 'Recovery Code')),
-      h('p', { class: 'lede' }, 'Save it somewhere away from this phone: a password manager, or written on paper.'),
-      h('div', { class: 'card card-pad', style: 'padding:20px 12px' },
-        h('p', { class: 'code-grid', 'aria-label': 'Recovery code: ' + groups.map((g) => g.split('').join(' ')).join(', ') },
-          groups.map((g) => h('span', { 'aria-hidden': 'true' }, g))),
-        h('div', { class: 'two-buttons' }, copy, download)),
-      status,
-      noRecoveryNotice('red', flow.kind === 'new-code'
-        ? "Once you continue, your old code stops working. Without this code or your passphrase, your entries can't be recovered."
-        : "Without this code or your passphrase, your entries can't be recovered."),
-      failure,
-      h('div', { class: 'spacer' }),
+      h('p', { class: 'step' }, 'Step 2 of 3'),
+      h('h1', { class: 'v-title' }, 'Your Recovery Code'),
+      h('p', { class: 'v-lede' }, 'Save it away from this phone: a password manager, or on paper.'),
+      h('p', { class: 'code-card', 'aria-label': 'Recovery code: ' + groups.map((g) => g.split('').join(' ')).join(', ') },
+        groups.map((g) => h('span', { class: 'code-chip', 'aria-hidden': 'true' }, g))),
+      h('div', { class: 'two' }, savers.copy, savers.download),
+      savers.status,
       tick,
+      warnLine('No one can recover your expenses without this code or your passphrase.'),
+      error.el,
+      h('div', { class: 'spacer' }),
       button),
   ];
 }
 
 /**
- * Continue on the code step. First setup: saves the new key box (if one
- * already exists, e.g. made on another phone a moment ago, that one wins
- * and the user unlocks with its passphrase). New code: replaces the code
- * half of the box.
+ * Continue on the code step: saves the new key box. If one already exists
+ * (made on another phone a moment ago), that one wins and the user unlocks
+ * with its passphrase instead.
  */
-async function saveCodeStep() {
+async function saveFirstKeyBox() {
   const flow = state.flow;
-  if (flow.kind === 'new-code') {
-    const box = await SenVault.withNewCode(state.keys, flow.raw, flow.code);
-    await callApi('setKeys', { box, replace: true });
-    state.keys = box;
-    saveCache();
-    finishFlow('settings');
-    showToast('New recovery code saved. The old one no longer works.');
-    return;
-  }
-
   const vault = flow.vault;
   try {
     await callApi('setKeys', { box: vault.box });
   } catch (err) {
     if (err.code !== 'CONFLICT') throw err;
     state.keys = err.keys;
-    state.flow = null;
     state.storedRows = [];
-    finishFlow('overview');
-    showToast('A passphrase was already made for this account. Type it to unlock.', { isError: true });
+    state.flow = { kind: 'unlock', step: 'unlock', notice: 'A passphrase was already made for this account, maybe on another phone. Type that one to unlock.' };
+    renderVault();
     loadExpenses();
     return;
   }
@@ -462,41 +375,38 @@ async function saveCodeStep() {
   state.legacyRows = null;
   state.hasLoaded = true;
   saveCache();
-  if (state.expenses.some((e) => e.legacy)) {
-    Object.assign(flow, { step: 'securing', done: 0 });
-    renderVault();
-    runSecuring();
-  } else {
-    finishFlow('overview');
-  }
+  Object.assign(flow, { step: 'secure', done: 0 });
+  renderVault();
+  runSecuring();
 }
 
 // ---------------------------------------------------------------------------
-// Securing Your Data (existing users: encrypting entries saved before)
+// Step 3 of 3: You're All Set (encrypting older expenses first, if any)
 // ---------------------------------------------------------------------------
 
-/** How many steps the job has: one per entry, plus one per photo. */
+/** How many steps the job has: one per expense, plus one per photo. */
 function securingTotals() {
   const flow = state.flow;
-  if (!flow.total) {
+  if (flow.total === undefined) {
     const legacy = state.expenses.filter((e) => e.legacy);
     flow.entries = legacy.length;
     flow.photos = legacy.filter((e) => e.hasReceipt).length;
     flow.total = flow.entries + flow.photos;
+    flow.all = state.expenses.length;
   }
   return flow;
 }
 
 /**
- * Encrypts every entry (and photo) saved before encryption, one at a time:
- * photo first (download, encrypt, re-upload), then the entry. Progress is a
- * real bar with a count. If it stops (no internet), nothing is lost, and
- * Try Again carries on from where it stopped.
+ * Encrypts every expense (and photo) saved before encryption, one at a
+ * time: photo first (download, encrypt, re-upload), then the expense. If it
+ * stops (no internet), nothing is lost, and Try Again carries on.
  */
 async function runSecuring() {
   const flow = securingTotals();
   if (flow.running) return;
   flow.running = true;
+  flow.error = null;
   try {
     for (const entry of state.expenses.filter((e) => e.legacy)) {
       let receipt;
@@ -514,17 +424,14 @@ async function runSecuring() {
       saveCache();
       updateSecuringProgress();
     }
-    flow.running = false;
     flow.done = flow.total;
-    flow.step = 'secured';
-    renderVault();
+    flow.finished = true;
   } catch (err) {
-    flow.running = false;
     flow.error = err;
-    if (err.code === 'AUTH') return; // the sign-in screen is showing
-    flow.step = 'secure-error';
-    renderVault();
+    if (err.code === 'AUTH') { flow.running = false; return; } // the sign-in screen is showing
   }
+  flow.running = false;
+  if (state.flow === flow) renderVault();
 }
 
 /** Moves the bar and the count without redrawing the screen. */
@@ -537,218 +444,79 @@ function updateSecuringProgress() {
   $('secure-count').textContent = flow.done + ' of ' + flow.total + ' done';
 }
 
-/** "23 entries and 9 photos" (or just the entries). */
-function entriesAndPhotos(entries, photos) {
-  return plural(entries, 'entry', 'entries') + (photos ? ' and ' + plural(photos, 'photo', 'photos') : '');
-}
-
-/** The progress bar for the securing steps. */
-function securingBar() {
-  const flow = state.flow;
-  return [
-    h('div', { id: 'secure-bar', class: 'progress', role: 'progressbar', 'aria-label': 'Encrypting entries and photos',
-      'aria-valuemin': '0', 'aria-valuemax': String(flow.total), 'aria-valuenow': String(flow.done) },
-    h('span', { style: 'width:' + Math.round((flow.done / Math.max(1, flow.total)) * 100) + '%' })),
-    h('span', { id: 'secure-count', style: 'font-size:15px;font-weight:600;font-variant-numeric:tabular-nums' }, flow.done + ' of ' + flow.total + ' done'),
-  ];
-}
-
-/** Step: Securing Your Data, in progress. */
-function renderSecuringStep() {
+/** Step 3: running, done, or stopped. */
+function renderSecureStep() {
   const flow = securingTotals();
-  setWash('vault');
-  return [
-    vaultTop(null),
-    h('div', { class: 'vault-main' },
-      h('h1', { class: 'title' }, 'Securing ', h('span', { class: 'sub' }, 'Your Data')),
-      h('div', { class: 'card card-pad', style: 'gap:14px' },
-        h('span', { class: 'big-status', role: 'status' }, 'Encrypting ' + entriesAndPhotos(flow.entries, flow.photos) + '…'),
-        securingBar()),
-      h('p', { class: 'lede' }, 'This takes about a minute. Keep Sen Tracker open.')),
-  ];
-}
+  const bar = flow.total ? [
+    h('div', { id: 'secure-bar', class: 'progress', role: 'progressbar', 'aria-label': 'Encrypting expenses and photos', 'aria-valuemin': '0', 'aria-valuemax': String(flow.total), 'aria-valuenow': String(flow.done) },
+      h('span', { style: 'width:' + Math.round((flow.done / Math.max(1, flow.total)) * 100) + '%' })),
+    h('p', { id: 'secure-count', style: 'font-weight:600;font-variant-numeric:tabular-nums' }, flow.done + ' of ' + flow.total + ' done'),
+  ] : null;
+  const stepLabel = flow.kind === 'setup' ? h('p', { class: 'step' }, 'Step 3 of 3') : null;
+  const what = plural(flow.entries, 'expense', 'expenses') + (flow.photos ? ' and ' + plural(flow.photos, 'photo', 'photos') : '');
 
-/** Step: Your Data Is Secured. */
-function renderSecuredStep() {
-  const flow = state.flow;
-  setWash('success');
-  return [
-    vaultTop(null),
-    h('div', { class: 'vault-main' },
-      h('h1', { class: 'title' }, 'Your Data ', h('span', { class: 'sub' }, 'Is Secured')),
-      h('div', { class: 'notice notice-green', role: 'status' }, icon('check', 20, 2.6),
-        h('span', { class: 'text' }, h('b', null, 'All encrypted.'), ' ' + entriesAndPhotos(flow.entries, flow.photos) + ' can now be read only on your devices.')),
+  if (flow.error) {
+    return [vaultTop(null), h('div', { class: 'vault-main' }, stepLabel,
+      h('h1', { class: 'v-title' }, 'Encrypting Paused'),
+      h('p', { class: 'note-box', role: 'alert' }, icon('alert', 20, 2.2), h('span', { class: 'text' },
+        'Stopped at ' + flow.done + ' of ' + flow.total + '. ', h('b', null, 'Nothing was lost.'), ' Your expenses and photos are all still here.')),
+      bar,
+      h('p', { class: 'v-lede', style: 'margin-top:0' }, flow.error.code === 'NETWORK'
+        ? 'Check your internet, then try again. It carries on from where it stopped.'
+        : 'The server said: ' + flow.error.message + ' Try again in a moment.'),
       h('div', { class: 'spacer' }),
-      h('button', { type: 'button', class: 'btn btn-primary btn-block', 'data-autofocus': 'true', onclick: () => finishFlow('overview') }, 'Done')),
-  ];
-}
-
-/** Step: securing stopped. Leads with what people fear most: nothing was lost. */
-function renderSecureErrorStep() {
-  const flow = state.flow;
-  setWash('amber');
-  return [
-    vaultTop(null),
-    h('div', { class: 'vault-main' },
-      h('h1', { class: 'title' }, 'Securing ', h('span', { class: 'sub' }, 'Your Data')),
-      h('div', { class: 'notice notice-amber', role: 'alert' }, icon('alert', 20),
-        h('span', { class: 'text' }, 'Encrypting stopped at ' + flow.done + ' of ' + flow.total + '. ', h('b', null, 'Nothing was lost.'), ' Your entries and photos are all still here.')),
-      h('div', { class: 'card card-pad', style: 'gap:14px' }, securingBar()),
-      h('p', { class: 'lede' }, flow.error && flow.error.code !== 'NETWORK'
-        ? 'The server said: ' + flow.error.message + ' Try again in a moment.'
-        : 'Check your internet, then try again. It carries on from where it stopped.'),
-      h('div', { class: 'spacer' }),
-      h('div', { class: 'two-buttons' },
-        h('button', { type: 'button', class: 'btn btn-secondary btn-block', onclick: () => finishFlow('overview') }, 'Do It Later'),
-        h('button', {
-          type: 'button', class: 'btn btn-primary btn-block', 'data-autofocus': 'true',
-          onclick: () => { flow.step = 'securing'; renderVault(); runSecuring(); },
-        }, 'Try Again'))),
-  ];
-}
-
-// ---------------------------------------------------------------------------
-// Confirm the current passphrase (before changing it or making a new code)
-// ---------------------------------------------------------------------------
-
-/** Step: Type Your Passphrase. Needed because a remembered key can't be re-locked without it. */
-function renderConfirmStep() {
-  const flow = state.flow;
-  const field = secretField({ id: 'pass-current', label: 'Current Passphrase', autocomplete: 'current-password', autofocus: true });
-  const button = h('button', { type: 'submit', class: 'btn btn-primary btn-block' }, 'Continue');
-  const form = h('form', { class: 'vault-main', novalidate: true },
-    h('h1', { class: 'title' }, 'Type Your ', h('span', { class: 'sub' }, 'Passphrase')),
-    h('p', { class: 'lede' }, flow.kind === 'change' ? 'To change it, first type the one you use now.' : 'To make a new recovery code, first type your passphrase.'),
-    h('div', { class: 'card card-pad' }, field.el),
+      h('div', { class: 'two' },
+        h('button', { type: 'button', class: 'btn btn-outline btn-big', onclick: () => finishFlow('home') }, 'Do It Later'),
+        h('button', { type: 'button', class: 'btn btn-primary btn-big', 'data-autofocus': 'true', onclick: () => { flow.error = null; renderVault(); runSecuring(); } }, 'Try Again')))];
+  }
+  if (!flow.finished) {
+    return [vaultTop(null), h('div', { class: 'vault-main' }, stepLabel,
+      h('h1', { class: 'v-title' }, 'Encrypting Your Expenses'),
+      h('p', { class: 'v-lede', role: 'status' }, 'Encrypting ' + what + '. This takes about a minute. Keep Sen Tracker open.'),
+      bar)];
+  }
+  const words = flow.entries ? 'All ' + what + ' are now encrypted on this phone.' :
+    flow.all ? 'All ' + plural(flow.all, 'expense is', 'expenses are') + ' encrypted on this phone.' :
+    'Every expense you add is encrypted on this phone before it’s saved.';
+  return [vaultTop(null), h('div', { class: 'vault-main' }, stepLabel,
+    h('h1', { class: 'v-title' }, 'You’re All Set'),
+    h('p', { class: 'v-lede', role: 'status' }, words),
+    bar,
     h('div', { class: 'spacer' }),
-    button);
-  form.addEventListener('submit', async (event) => {
-    event.preventDefault();
-    if (!field.input.value) return field.setError('Type your passphrase first.');
-    button.disabled = true;
-    button.textContent = 'Checking…';
-    try {
-      const opened = await SenVault.openWithPassphrase(state.keys, field.input.value);
-      flow.raw = opened.raw;
-      state.vault.raw = opened.raw;
-      if (flow.kind === 'new-code') {
-        flow.code = SenVault.makeRecoveryCode();
-        flow.step = 'code';
-      } else {
-        flow.step = 'new-pass';
-      }
-      renderVault();
-    } catch (err) {
-      button.disabled = false;
-      button.textContent = 'Continue';
-      field.setError(err instanceof SenVault.WrongSecretError ? "That passphrase isn't right. Check for typos." : err.message);
-      field.input.focus();
-    }
-  });
-  return [vaultTop(() => finishFlow('settings')), form];
+    h('button', { type: 'button', class: 'btn btn-primary btn-big btn-block', 'data-autofocus': 'true', onclick: () => finishFlow('home') }, 'Get Started'))];
 }
 
 // ---------------------------------------------------------------------------
-// Recover With Your Code
+// Unlock Your Expenses
 // ---------------------------------------------------------------------------
 
 /**
- * Step 1 of 2: type the recovery code. Case, spaces and dashes are all
- * accepted, so formatting can't cause an error. The whole code stays
- * visible so each group can be checked.
+ * Shown on a new phone, or after signing out with Remember off. No numbers
+ * appear until it's unlocked. Back signs out.
  */
-function renderRecoverCodeStep() {
+function renderUnlockStep() {
   const flow = state.flow;
-  const startOver = h('button', { type: 'button', class: 'link-button coral', style: 'align-self:flex-start;padding:0', hidden: true, onclick: openForgotBoth }, 'Lost Both? Start Over');
-  const field = secretField({ id: 'recovery-code', label: 'Recovery Code', help: "24 letters and numbers. Dashes and spaces don't matter.", plain: true, mono: true, autofocus: true, placeholder: 'XXXX-XXXX-XXXX-XXXX-XXXX-XXXX', after: null });
-  field.el.append(startOver);
-  field.input.value = flow.typed || '';
-  field.input.addEventListener('input', () => { flow.typed = field.input.value; field.clearError(); });
-  const button = h('button', { type: 'submit', class: 'btn btn-primary btn-block' }, 'Check Code');
+  const field = secretField({ id: 'unlock-input', label: 'Passphrase', autocomplete: 'current-password', autofocus: true, errorId: 'unlock-error' });
+  const error = errorBox('unlock-error');
+  field.input.addEventListener('input', () => { error.hide(); field.input.removeAttribute('aria-invalid'); });
+  const button = h('button', { type: 'submit', class: 'btn btn-primary btn-big btn-block' }, 'Unlock');
   const form = h('form', { class: 'vault-main', novalidate: true },
-    h('h1', { class: 'title' }, 'Recover With ', h('span', { class: 'sub' }, 'Your Code')),
-    h('p', { class: 'step' }, 'Step 1 of 2'),
-    h('div', { class: 'card card-pad' }, field.el),
-    h('div', { class: 'spacer' }),
-    button);
-  form.addEventListener('submit', async (event) => {
-    event.preventDefault();
-    const text = field.input.value;
-    if (!SenVault.looksLikeCode(text)) {
-      const length = SenVault.cleanCode(text).length;
-      field.setError(length !== SenVault.CODE_LENGTH
-        ? 'A recovery code has 24 letters and numbers. This one has ' + length + '.'
-        : "This code has a character that's never in a recovery code. Check each group of 4.");
-      startOver.hidden = false;
-      return;
-    }
-    button.disabled = true;
-    button.textContent = 'Checking…';
-    try {
-      const opened = await SenVault.openWithCode(state.keys, text);
-      flow.raw = opened.raw;
-      flow.step = 'new-pass';
-      renderVault();
-    } catch (err) {
-      button.disabled = false;
-      button.textContent = 'Check Code';
-      field.setError(err instanceof SenVault.WrongSecretError ? err.message : 'Something went wrong: ' + err.message);
-      startOver.hidden = false;
-    }
-  });
-  return [vaultTop(() => finishFlow('overview')), form];
-}
-
-/** Step: Sen Tracker Unlocked. States the result and what is unchanged. */
-function renderRecoveredStep() {
-  setWash('success');
-  return [
-    vaultTop(null),
-    h('div', { class: 'vault-main' },
-      h('h1', { class: 'title' }, 'Sen Tracker ', h('span', { class: 'sub' }, 'Unlocked')),
-      h('div', { class: 'notice notice-green', role: 'status' }, icon('check', 20, 2.6),
-        h('span', { class: 'text' }, 'New passphrase saved. Your entries are readable again.')),
-      h('p', { class: 'lede' }, "Your recovery code hasn't changed. If you think someone has seen it, make a new one."),
-      h('div', { class: 'spacer' }),
-      h('button', { type: 'button', class: 'btn btn-secondary btn-block', onclick: () => { state.flow = null; startNewRecoveryCode(); } }, 'Make a New Recovery Code'),
-      h('button', { type: 'button', class: 'btn btn-primary btn-block', 'data-autofocus': 'true', onclick: () => finishFlow('overview') }, 'Done')),
-  ];
-}
-
-// ---------------------------------------------------------------------------
-// Locked: Unlock Sen Tracker (on Overview and History)
-// ---------------------------------------------------------------------------
-
-/**
- * The single panel shown instead of numbers until the passphrase is typed.
- * Unlocking on either tab unlocks the whole app. `where` is 'overview' or
- * 'history'. The typed passphrase
- * survives a redraw (e.g. when a refresh finishes while typing).
- */
-function lockPanel(where) {
-  const id = 'unlock-' + where; // each tab has its own panel, so ids stay unique
-  const old = document.getElementById(id);
-  const typed = old ? old.value : '';
-  const hadFocus = old && document.activeElement === old;
-  const field = secretField({ id, label: 'Passphrase', autocomplete: 'current-password' });
-  field.input.value = typed;
-  if (state.lockDraft.error) field.setError(state.lockDraft.error);
-  field.input.addEventListener('input', () => { state.lockDraft.error = ''; field.clearError(); });
-  const button = h('button', { type: 'submit', class: 'btn btn-primary btn-block' }, 'Unlock');
-  const form = h('form', { class: 'card lock-card', 'aria-labelledby': id + '-title', novalidate: true },
-    h('div', { style: 'display:flex;flex-direction:column;gap:8px;padding:0 4px' },
-      h('h2', { id: id + '-title' }, icon('lock', 24), 'Unlock Sen Tracker'),
-      h('p', { class: 'lede' }, 'Your entries are encrypted. Type your passphrase to open them on this phone.')),
+    h('h1', { class: 'v-title' }, 'Unlock Your Expenses'),
+    h('p', { class: 'v-lede' }, 'Your expenses are encrypted. Type your passphrase to open them on this phone.'),
+    flow.notice ? h('p', { class: 'note-box', role: 'status' }, icon('info', 20, 2.2), h('span', { class: 'text' }, flow.notice)) : null,
     field.el,
-    rememberToggle(),
+    error.el,
+    rememberSwitch(),
+    h('div', { class: 'spacer' }),
     button,
-    h('div', { class: 'lock-links' },
-      h('button', { type: 'button', class: 'link-button big', onclick: startRecovery }, 'Use Recovery Code Instead'),
-      h('button', { type: 'button', class: 'link-button big', onclick: openForgotBoth }, 'Forgot Both?')));
+    h('div', { class: 'vault-links' },
+      h('button', { type: 'button', class: 'link ink', onclick: () => { flow.step = 'unlock-code'; renderVault(); } }, 'Use Recovery Code Instead'),
+      h('button', { type: 'button', class: 'link quiet', 'aria-haspopup': 'dialog', onclick: openForgotBoth }, 'Forgot Both? Start Fresh')));
   form.addEventListener('submit', async (event) => {
     event.preventDefault();
     if (!field.input.value) {
-      field.setError('Type your passphrase first.');
+      field.input.setAttribute('aria-invalid', 'true');
+      error.show('Type your passphrase first.');
       return field.input.focus();
     }
     button.disabled = true;
@@ -759,49 +527,105 @@ function lockPanel(where) {
       await applyRemember(opened.raw, opened.keyId);
       await afterUnlock();
     } catch (err) {
-      state.lockDraft.error = err instanceof SenVault.WrongSecretError ? err.message : 'Something went wrong: ' + err.message;
       button.disabled = false;
       button.textContent = 'Unlock';
-      field.setError(state.lockDraft.error);
+      field.input.setAttribute('aria-invalid', 'true');
+      error.show(err instanceof SenVault.WrongSecretError ? 'That passphrase isn’t right. Check for typos, or use your recovery code.' : 'Something went wrong: ' + err.message);
       field.input.focus();
     }
   });
-  if (hadFocus) requestAnimationFrame(() => field.input.focus());
-  return form;
+  return [vaultTop(() => { state.flow = null; signOut(); }), form];
 }
 
 /**
- * "Forgot Both?": says plainly that nothing can bring the entries back,
- * then offers the only way forward. Keep Trying is first; Start Fresh leads
- * to a typed confirmation.
+ * Use Recovery Code: case, spaces and dashes don't matter. Then a new
+ * passphrase is chosen (the code keeps working).
+ */
+function renderUnlockCodeStep() {
+  const flow = state.flow;
+  const field = secretField({ id: 'code-input', label: 'Recovery Code', mono: true, autofocus: true, placeholder: 'XXXX-XXXX-XXXX-XXXX-XXXX-XXXX', errorId: 'code-error' });
+  field.input.value = flow.typed || '';
+  const error = errorBox('code-error');
+  field.input.addEventListener('input', () => { flow.typed = field.input.value; error.hide(); field.input.removeAttribute('aria-invalid'); });
+  const button = h('button', { type: 'submit', class: 'btn btn-primary btn-big btn-block' }, 'Unlock With Code');
+  const form = h('form', { class: 'vault-main', novalidate: true },
+    h('h1', { class: 'v-title' }, 'Use Recovery Code'),
+    h('p', { class: 'v-lede' }, 'Type the 24-character code you saved. Dashes and spaces don’t matter. You’ll then set a new passphrase.'),
+    field.el,
+    error.el,
+    h('div', { class: 'spacer' }),
+    button,
+    h('div', { class: 'vault-links' },
+      h('button', { type: 'button', class: 'link ink', onclick: () => { flow.step = 'unlock'; renderVault(); } }, 'Use Passphrase Instead'),
+      h('button', { type: 'button', class: 'link quiet', 'aria-haspopup': 'dialog', onclick: openForgotBoth }, 'Forgot Both? Start Fresh')));
+  form.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    const text = field.input.value;
+    const fail = (message) => { field.input.setAttribute('aria-invalid', 'true'); error.show(message); field.input.focus(); };
+    if (!SenVault.looksLikeCode(text)) {
+      const length = SenVault.cleanCode(text).length;
+      return fail(length !== SenVault.CODE_LENGTH
+        ? 'A recovery code has 24 letters and numbers. This one has ' + length + '.'
+        : 'This code has a character that’s never in a recovery code. Check each group of 4.');
+    }
+    button.disabled = true;
+    button.textContent = 'Checking…';
+    try {
+      const opened = await SenVault.openWithCode(state.keys, text);
+      flow.raw = opened.raw;
+      flow.step = 'new-pass';
+      renderVault();
+    } catch (err) {
+      button.disabled = false;
+      button.textContent = 'Unlock With Code';
+      fail(err instanceof SenVault.WrongSecretError ? 'This code doesn’t match. Check each group of 4 against your saved copy.' : 'Something went wrong: ' + err.message);
+    }
+  });
+  return [vaultTop(() => { flow.step = 'unlock'; renderVault(); }), form];
+}
+
+/** After the recovery code: choose a new passphrase. */
+function renderNewPassStep() {
+  const flow = state.flow;
+  const pair = passphrasePair({ newLabel: 'New Passphrase', confirmLabel: 'Confirm New Passphrase', buttonLabel: 'Save New Passphrase' });
+  const form = h('form', { class: 'vault-main', novalidate: true },
+    h('h1', { class: 'v-title' }, 'Choose a New Passphrase'),
+    h('p', { class: 'v-lede' }, 'Code accepted. Your recovery code keeps working afterwards.'),
+    pair.els,
+    rememberSwitch(),
+    h('div', { class: 'spacer' }),
+    pair.button);
+  form.addEventListener('submit', (event) => {
+    event.preventDefault();
+    pair.run(async (passphrase) => {
+      const box = await SenVault.withNewPassphrase(state.keys, flow.raw, passphrase);
+      await callApi('setKeys', { box, replace: true });
+      state.keys = box;
+      const key = await SenVault.importDataKey(flow.raw, false);
+      state.vault = { key, keyId: SenVault.boxKeyId(box), raw: flow.raw };
+      await applyRemember(flow.raw, state.vault.keyId);
+      saveCache();
+      await afterUnlock();
+      showToast('New passphrase saved. If someone may have seen your recovery code, make a new one in Settings.');
+    });
+  });
+  return [vaultTop(() => { flow.step = 'unlock-code'; renderVault(); }), form];
+}
+
+/**
+ * "Forgot Both?": nothing can bring the expenses back, so the only way on is
+ * to erase them and set up a new passphrase. Only after typing ERASE.
  */
 function openForgotBoth() {
   const rows = state.storedRows || [];
-  const counts = plural(rows.length, 'entry', 'entries') + ', ' + plural(rows.filter((r) => r.hasReceipt).length, 'photo', 'photos');
-  fillSheet(
-    sheetHead('Forgot Both?', { noClose: true }),
-    h('p', { class: 'lede sheet-message' }, "Without your passphrase or recovery code, your entries can't be opened. Not by you, and not by the developer."),
-    h('div', { class: 'pair' },
-      h('div', { class: 'pair-box' }, h('span', { class: 'k' }, "Can't Be Opened"), h('span', { class: 'v' }, counts)),
-      h('div', { class: 'pair-box' }, h('span', { class: 'k' }, 'Stays the Same'), h('span', { class: 'v' }, 'Your account'))),
-    h('p', { class: 'lede', style: 'padding:0 4px' }, 'Start Fresh deletes the locked entries. Then you create a new passphrase and carry on.'),
-    h('div', { class: 'sheet-actions' },
-      h('button', { type: 'button', class: 'btn btn-primary btn-block', onclick: closeSheet }, 'Keep Trying'),
-      h('button', { type: 'button', class: 'btn btn-quiet-danger btn-block', onclick: () => openStartFresh(counts) }, 'Start Fresh')));
-  $('sheet').classList.add('is-danger');
-  $('sheet').setAttribute('role', 'alertdialog');
-  openSheet();
-}
-
-/** "Start Fresh?": deletes the locked entries and photos, then a new passphrase. */
-function openStartFresh(counts) {
-  openTypeDeleteSheet({
-    title: 'Start Fresh?',
-    message: "Your locked entries and receipt photos will be deleted for good. Then you'll create a new passphrase.",
-    deleted: counts,
-    kept: 'Your account',
-    keepLabel: 'Keep Trying',
-    actionLabel: 'Delete and Start Fresh',
+  openTypeToConfirm({
+    title: 'Forgot Both?',
+    message: 'Your ' + plural(rows.length, 'expense is', 'expenses are') + ' locked with them, so no one can open them, not even the developer. You can erase them and set up a new passphrase on this phone.',
+    keep: 'Your Google sign-in, your name and settings, and any statements you downloaded.',
+    word: 'ERASE',
+    actionLabel: 'Erase and Start Fresh',
+    cancelLabel: 'Keep Trying',
+    stacked: true,
     action: async () => {
       await callApi('deleteMyData');
       await SenVault.forget(state.user.email);
@@ -813,4 +637,122 @@ function openStartFresh(counts) {
       showVault();
     },
   });
+}
+
+// ---------------------------------------------------------------------------
+// Settings: Change Passphrase and New Recovery Code
+// ---------------------------------------------------------------------------
+
+/**
+ * Change Passphrase: the current one (to open the key box), then the new one
+ * twice. The key itself doesn't change, so nothing needs re-encrypting.
+ */
+function openChangePassphraseSheet() {
+  const current = secretField({ id: 'pass-current', label: 'Current Passphrase', autocomplete: 'current-password', errorId: 'pass-error' });
+  const pair = passphrasePair({ newLabel: 'New Passphrase', confirmLabel: 'Confirm New Passphrase', buttonLabel: 'Save' });
+  pair.button.className = 'btn btn-primary';
+  const currentError = errorBox('current-error');
+  current.input.addEventListener('input', () => { currentError.hide(); current.input.removeAttribute('aria-invalid'); });
+  const form = h('form', { class: 'sheet-body', novalidate: true },
+    sheetHead('Change Passphrase', 'Unlocks and encrypts your data. At least 12 characters.'),
+    current.el, currentError.el, pair.els,
+    h('div', { class: 'sheet-actions' }, h('button', { type: 'button', class: 'btn btn-outline', onclick: closeSheet }, 'Cancel'), pair.button));
+  form.addEventListener('submit', (event) => {
+    event.preventDefault();
+    pair.run(async (passphrase) => {
+      let opened;
+      try {
+        opened = await SenVault.openWithPassphrase(state.keys, current.input.value);
+      } catch (err) {
+        if (!(err instanceof SenVault.WrongSecretError)) throw err;
+        current.input.setAttribute('aria-invalid', 'true');
+        currentError.show('That isn’t your current passphrase. Check for typos.');
+        current.input.focus();
+        throw Object.assign(new Error('Current passphrase not right.'), { quiet: true });
+      }
+      const box = await SenVault.withNewPassphrase(state.keys, opened.raw, passphrase);
+      await callApi('setKeys', { box, replace: true });
+      state.keys = box;
+      state.vault.raw = opened.raw;
+      saveCache();
+      closeSheet();
+      showToast('Passphrase changed. Use the new one from now on.');
+    });
+  });
+  setSheetContent({ kind: 'dialog' }, form);
+  openSheet();
+  current.input.focus();
+}
+
+/**
+ * New Recovery Code: a new code replaces the old one when Done is pressed.
+ * Asks for the passphrase first unless it was typed in this session.
+ */
+function startNewRecoveryCode() {
+  if (state.vault.raw) return showNewCodeSheet(state.vault.raw);
+  const field = secretField({ id: 'pass-current', label: 'Passphrase', autocomplete: 'current-password', errorId: 'current-error' });
+  const error = errorBox('current-error');
+  const button = h('button', { type: 'submit', class: 'btn btn-primary' }, 'Continue');
+  const form = h('form', { class: 'sheet-body', novalidate: true },
+    sheetHead('Type Your Passphrase', 'To make a new recovery code, first type your passphrase.'),
+    field.el, error.el,
+    h('div', { class: 'sheet-actions' }, h('button', { type: 'button', class: 'btn btn-outline', onclick: closeSheet }, 'Cancel'), button));
+  form.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    button.disabled = true;
+    try {
+      const opened = await SenVault.openWithPassphrase(state.keys, field.input.value);
+      state.vault.raw = opened.raw;
+      showNewCodeSheet(opened.raw);
+    } catch (err) {
+      button.disabled = false;
+      field.input.setAttribute('aria-invalid', 'true');
+      error.show(err instanceof SenVault.WrongSecretError ? 'That passphrase isn’t right. Check for typos.' : 'Something went wrong: ' + err.message);
+      field.input.focus();
+    }
+  });
+  setSheetContent({ kind: 'dialog' }, form);
+  openSheet();
+  field.input.focus();
+}
+
+/** Shows a new code; Done saves it (and the old code stops working). */
+function showNewCodeSheet(raw) {
+  const code = SenVault.makeRecoveryCode();
+  const savers = codeSavers(code);
+  savers.copy.textContent = 'Copy Code';
+  const error = errorBox('newcode-error');
+  const done = h('button', { type: 'button', class: 'btn btn-primary' }, 'Done');
+  done.addEventListener('click', async () => {
+    done.disabled = true;
+    done.textContent = 'Saving…';
+    error.hide();
+    try {
+      const box = await SenVault.withNewCode(state.keys, raw, code);
+      await callApi('setKeys', { box, replace: true });
+      state.keys = box;
+      saveCache();
+      closeSheet();
+      showToast('New recovery code saved. The old one no longer works.');
+    } catch (err) {
+      done.disabled = false;
+      done.textContent = 'Try Again';
+      error.show(failureWords(err, 'Your old code still works.'));
+    }
+  });
+  fillSheet({ kind: 'dialog', role: 'alertdialog' },
+    sheetHead('New Recovery Code', 'Write this down and keep it safe. It’s the only way back in if you forget your passphrase. Your old code stops working when you press Done.'),
+    h('p', { class: 'code-big', 'aria-label': 'Recovery code: ' + SenVault.codeGroups(code).map((g) => g.split('').join(' ')).join(', ') }, SenVault.codeGroups(code).join('-')),
+    savers.status,
+    error.el,
+    h('div', { class: 'sheet-actions' }, savers.copy, done));
+  openSheet();
+}
+
+/** Puts a ready-made element (a form) in the pop-up, keeping the grip. */
+function setSheetContent(opts, body) {
+  const sheet = $('sheet');
+  sheet.classList.toggle('is-dialog', opts.kind === 'dialog');
+  if (opts.role) sheet.setAttribute('role', opts.role); else sheet.removeAttribute('role');
+  setChildren(sheet, h('div', { class: 'sheet-grip', 'aria-hidden': 'true' }), body);
 }
