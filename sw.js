@@ -11,13 +11,12 @@
 // version to bump); when offline you get the last copy that worked.
 
 // Change this name only if you want to throw away every old cached file.
-const CACHE_NAME = 'sen-tracker-v7';
+const CACHE_NAME = 'sen-tracker-v8';
 
 // The files that make up the app. Paths are relative to sw.js, so they work
 // both on localhost and under /budget-app/ on GitHub Pages.
 const APP_FILES = [
-  './',
-  'index.html',
+  './',            // the page itself (Cloudflare serves index.html at ./)
   'style.css',
   'app.js',
   'passphrase.js',
@@ -79,7 +78,7 @@ self.addEventListener('fetch', (event) => {
 /**
  * Tries the network; if that works, saves a copy in the cache and returns it.
  * If the network fails (offline), returns the cached copy instead. For page
- * loads with nothing cached, falls back to the cached index.html.
+ * loads with nothing cached, falls back to the cached page (./).
  */
 async function networkFirst(request) {
   const cache = await caches.open(CACHE_NAME);
@@ -91,7 +90,7 @@ async function networkFirst(request) {
     const cached = await cache.match(request, { ignoreSearch: true });
     if (cached) return cached;
     if (request.mode === 'navigate') {
-      const page = await cache.match('index.html');
+      const page = await cache.match('./');
       if (page) return page;
     }
     throw err;

@@ -1,0 +1,10 @@
+// Cloudflare settings: Sen Tracker is plain files, so the Worker only serves
+// them ("assets"), with no server code. Cloudflare runs `npx wrangler deploy`
+// on every push to main.
+{
+  "name": "sen-tracker",
+  "compatibility_date": "2026-11-01",
+  "assets": {
+    "directory": "./"
+  }
+}
