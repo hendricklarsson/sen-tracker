@@ -617,7 +617,7 @@ function renderNewPassStep() {
  * to erase them and set up a new passphrase. Only after typing ERASE.
  */
 function openForgotBoth() {
-  const rows = state.storedRows || [];
+  const rows = (state.storedRows || []).filter((r) => !isCategoryRow(r));
   openTypeToConfirm({
     title: 'Forgot Both?',
     message: 'Your ' + plural(rows.length, 'expense is', 'expenses are') + ' locked with them, so no one can open them, not even the developer. You can erase them and set up a new passphrase on this phone.',
@@ -632,6 +632,7 @@ function openForgotBoth() {
       localStorage.removeItem(CACHE_PREFIX + state.user.email);
       localStorage.removeItem(PENDING_DELETE_PREFIX + state.user.email);
       Object.assign(state, { keys: null, vault: null, storedRows: null, legacyRows: [], expenses: [], pendingDelete: null });
+      resetCategories();
       closeSheet();
       state.flow = { kind: 'setup', step: 'create' };
       showVault();

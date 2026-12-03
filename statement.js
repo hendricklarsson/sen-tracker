@@ -43,6 +43,16 @@ const SenStatement = (() => {
   const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August',
                   'September', 'October', 'November', 'December'];
   const CATEGORIES = Object.keys(CATEGORY_COLORS);
+  // The user's own categories (names, order and colours) for the statement
+  // being built; set by build(). Falls back to the built-in ones.
+  let catColors = CATEGORY_COLORS;
+  let catOrder = CATEGORIES;
+
+  /** '#ff8a3d' → [1, 0.541, 0.239] */
+  function hexColor(hex) {
+    const n = parseInt(String(hex).slice(1), 16);
+    return Number.isFinite(n) ? [(n >> 16 & 255) / 255, (n >> 8 & 255) / 255, (n & 255) / 255] : SUB;
+  }
 
   // -------------------------------------------------------------------------
   // 1. Fonts: reading a TrueType file
@@ -386,7 +396,7 @@ const SenStatement = (() => {
 
   /** A small rounded square in a category's colour (decoration: the name is beside it). */
   function swatch(doc, x, top, size, category) {
-    paint(doc, 'q ' + color(CATEGORY_COLORS[category] || SUB) + ' rg ' + roundedPath(x, top, size, size, size / 3) + ' f Q');
+    paint(doc, 'q ' + color(catColors[category] || SUB) + ' rg ' + roundedPath(x, top, size, size, size / 3) + ' f Q');
   }
 
   /**
@@ -464,8 +474,8 @@ const SenStatement = (() => {
     // --- By Category: a bar of each category's share, then a table ---
     text(doc, tag('H2', root), LEFT, y, 'By Category', { font: 'B', size: 13.5 });
     y += 11;
-    const cats = CATEGORIES.map((c) => { const own = entries.filter((e) => e.category === c); return { name: c, n: own.length, amount: sum(own) }; })
-      .filter((c) => c.n > 0).sort((a, b) => b.amount - a.amount);
+    const cats = catOrder.map((c) => { const own = entries.filter((e) => e.category === c); return { name: c, n: own.length, amount: sum(own) }; })
+      .filter((c) => c.n > 0); // in the user's own category order, as in the app
     const share = (amount) => Math.round((amount / (total || 1)) * 100) + '%';
     figure(doc, 'Bar of spending by category: ' + cats.map((c) => c.name + ' ' + share(c.amount)).join(', ') + '.', () => {
       const gap = 2.25;
@@ -474,7 +484,7 @@ const SenStatement = (() => {
       let bx = LEFT;
       for (const c of cats) {
         const w = Math.max(min, (c.amount / (total || 1)) * usable);
-        paint(doc, 'q ' + color(CATEGORY_COLORS[c.name] || SUB) + ' rg ' + roundedPath(bx, y, Math.min(w, RIGHT - bx), 9, 2.25) + ' f Q');
+        paint(doc, 'q ' + color(catColors[c.name] || SUB) + ' rg ' + roundedPath(bx, y, Math.min(w, RIGHT - bx), 9, 2.25) + ' f Q');
         bx += w + gap;
       }
     });
@@ -527,7 +537,7 @@ const SenStatement = (() => {
       text(doc, tag('TD', row), COL.date, y, WD[new Date(year, monthNumber - 1, dn).getDay()] + ', ' + dn + ' ' + mon, { size: 10.9 });
       text(doc, tag('TD', row), COL.time, y, h12(e.time), { size: 10.9 });
       swatch(doc, COL.cat, y - 7, 7.5, e.category);
-      text(doc, tag('TD', row), COL.cat + 13, y, e.category, { size: 10.9 });
+      text(doc, tag('TD', row), COL.cat + 13, y, fit(doc.fonts.R, e.category, 10.9, COL.note - COL.cat - 19), { size: 10.9 });
       text(doc, tag('TD', row), COL.note, y, fit(doc.fonts.R, e.note || '—', 10.9, NOTE_W), { size: 10.9, fill: e.note ? INK : SUB });
       text(doc, tag('TD', row), COL.amount, y, money(e.amount), { font: 'B', size: 10.9, align: 'right' });
       rule(doc, y + 6, LEFT, RIGHT, 0.75, LINE);
@@ -745,10 +755,19 @@ const SenStatement = (() => {
   /**
    * Builds the statement. entries: the month's saved entries, oldest first,
    * with categories as shown in the app ("Fun", not "Entertainment").
+   * options.categories: the user's categories in their order, as
+   * [{name, colour: '#rrggbb'}].
    * resources: the result of load(). Returns the file's bytes, its page
    * count and a file name like "sen-tracker-nov-2026.pdf".
    */
   function build(options, resources) {
+    if (options.categories && options.categories.length) {
+      catOrder = options.categories.map((c) => c.name);
+      catColors = Object.fromEntries(options.categories.map((c) => [c.name, hexColor(c.colour)]));
+    } else {
+      catOrder = CATEGORIES;
+      catColors = CATEGORY_COLORS;
+    }
     const doc = layout(options, resources);
     const [year, monthNumber] = options.month.split('-').map(Number);
     return {

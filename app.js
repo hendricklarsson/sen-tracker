@@ -33,8 +33,10 @@
 // 1. Settings and state
 // ===========================================================================
 
-// The server can't read entries any more, so these checks happen here only.
+// The built-in categories' ids (what expenses have always stored). The user's
+// own list, with names, icons, colours and order, is in categories.js.
 const CATEGORIES = ['Food', 'Transport', 'Bills', 'Shopping', 'Health', 'Entertainment', 'Other'];
+// The server can't read entries any more, so these checks happen here only.
 const MAX_AMOUNT = 1000000;
 const MAX_NOTE_LENGTH = 200;
 
@@ -51,14 +53,6 @@ const PHOTO_QUALITY = 0.75;                    // JPEG quality: text stays reada
 
 // Settings → Currency. Only the symbol changes; amounts are not converted.
 const CURRENCIES = [['RM', 'Malaysian Ringgit'], ['S$', 'Singapore Dollar'], ['US$', 'US Dollar'], ['€', 'Euro'], ['£', 'British Pound']];
-
-/**
- * The name a category is shown as. Entertainment is stored as before (so
- * existing expenses keep working) but shown as the shorter "Fun".
- */
-function catLabel(category) {
-  return category === 'Entertainment' ? 'Fun' : category;
-}
 
 // Everything the app currently knows, in one place.
 const state = {
@@ -88,13 +82,15 @@ const state = {
   deleting: new Set(),  // ids being deleted right now (a refresh won't bring them back)
   pendingDelete: null,  // {entries, serverIds} hidden but not deleted yet (Undo possible)
   recentlyEdited: new Set(), // ids edited this session ("Edited just now")
+  categories: [],       // the user's categories, in their order (categories.js)
+  catRow: null,         // the encrypted row that stores them: {id, data, createdAt, known, pending, value}
   receiptCache: new Map(),   // id → image already loaded, so opening it twice is instant
 
   screen: 'home',       // 'home' | 'settings' | 'form'
   previousScreen: 'home', // where Back on the form returns to
   period: null,         // Home's period: {type: 'day'|'month'|'year', value}
   // Home's Filter and Sort, and search: week 'all' or 0–4 (of the month),
-  // category 'All' or a name, sort 'new'|'old'|'high'|'low'.
+  // category 'All' or a category id, sort 'new'|'old'|'high'|'low'.
   view: { week: 'all', category: 'All', sort: 'new', searchOn: false, query: '' },
   selecting: false,     // choosing several expenses (to delete)
   selected: new Set(),  // ids chosen
@@ -106,6 +102,7 @@ const state = {
   expiryTimer: null,    // asks the user to sign in again if renewing didn't work
   toast: null,          // the message showing now: {onClose}
   focusKey: null,       // after a redraw, put keyboard focus back on [data-key="..."]
+  sheetBack: null,      // where ×, Escape and Back go from the open pop-up (null: close it)
 };
 
 // ===========================================================================
@@ -172,6 +169,11 @@ const $ = (id) => document.getElementById(id);
  * they mean), so screen readers skip them (aria-hidden).
  */
 function icon(name, size = 20, strokeWidth = 2) {
+  return pathIcon(ICONS[name] || CATEGORY_ICONS[name], size, strokeWidth);
+}
+
+/** Like icon(), from an outline (SVG path data) instead of a name. */
+function pathIcon(d, size = 20, strokeWidth = 2) {
   const ns = 'http://www.w3.org/2000/svg';
   const svg = document.createElementNS(ns, 'svg');
   svg.setAttribute('viewBox', '0 0 24 24');
@@ -181,7 +183,7 @@ function icon(name, size = 20, strokeWidth = 2) {
   svg.setAttribute('aria-hidden', 'true');
   svg.setAttribute('class', 'icon');
   const path = document.createElementNS(ns, 'path');
-  path.setAttribute('d', ICONS[name] || CATEGORY_ICONS[name]);
+  path.setAttribute('d', d);
   svg.append(path);
   return svg;
 }
@@ -233,9 +235,10 @@ function restoreFocus(container) {
   if (el) el.focus();
 }
 
-/** The coloured icon tile used in lists and sheets. */
+/** The coloured icon tile used in lists and sheets, for a category id. */
 function categoryTile(category) {
-  return h('span', { class: 'tile', 'data-cat': category, 'aria-hidden': 'true' }, icon(category, 20));
+  const cat = resolveCat(category);
+  return h('span', { class: 'tile', 'data-cat': cat.id, style: catVars(cat), 'aria-hidden': 'true' }, catIcon(cat.icon, 20));
 }
 
 /** The flower, as an SVG (decoration: a label goes with it). */
@@ -293,7 +296,9 @@ function start() {
   registerServiceWorker();
   // Pop-ups can also close by Escape, their × or the phone's own Back.
   for (const id of ['sheet', 'receipt-viewer']) $(id).addEventListener('close', syncBackGuard);
+  $('sheet').addEventListener('close', placeToast);
   moveOldStorage();
+  resetCategories();
 
   state.period = { type: 'month', value: currentMonth() };
   try {
@@ -390,6 +395,7 @@ async function enterDemo() {
   const rows = await Promise.all(makeDemoEntries().map(async (e) =>
     ({ id: e.id, data: await SenVault.encryptEntry(key, e), hasReceipt: false, createdAt: e.createdAt })));
   state.demo = true;
+  resetCategories();
   state.demoStore = { rows, photos: new Map() };
   state.vault = { key, keyId: 'demo' };
   state.keys = 'demo';
@@ -653,6 +659,8 @@ function clearUserData() {
   state.selected.clear();
   state.recentlyEdited.clear();
   state.receiptCache.clear();
+  resetCategories();
+  renderCategoryGrid('');
 }
 
 // ===========================================================================
@@ -743,7 +751,7 @@ async function loadExpenses() {
       renderAll();
       return;
     }
-    await applyRows(rows);
+    await applyRows(rows, true);
   } catch (err) {
     if (err.code === 'AUTH') return;
     state.offline = true;
@@ -771,7 +779,9 @@ async function useRememberedKey() {
  * before encryption as they are, and keeps entries not on the server yet.
  * A row that can't be decrypted is left out and counted.
  */
-async function applyRows(rows) {
+async function applyRows(rows, fromServer = false) {
+  await applyCategoryRows(rows.filter(isCategoryRow), fromServer);
+  rows = rows.filter((r) => !isCategoryRow(r));
   const known = new Map(state.expenses.map((e) => [e.id, e]));
   const serverIds = new Set(rows.map((r) => r.id));
   const out = [];
@@ -824,12 +834,19 @@ function toStoredRow(e) {
  */
 function saveCache() {
   if (state.demo || !state.user || !state.keys) return;
-  const rows = state.storedRows || state.expenses.filter((e) => !e.legacy && e.data).map(toStoredRow);
+  const rows = state.storedRows || storedRowsNow();
   try {
     localStorage.setItem(CACHE_PREFIX + state.user.email, JSON.stringify({ v: 3, keys: state.keys, rows, lastSync: state.lastSync }));
   } catch (err) {
     console.warn('Could not cache entries:', err);
   }
+}
+
+/** The rows to keep encrypted: the expenses (not ones from before encryption) and the category list. */
+function storedRowsNow() {
+  const rows = state.expenses.filter((e) => !e.legacy && e.data).map(toStoredRow);
+  const cats = categoryStoredRow();
+  return cats ? rows.concat(cats) : rows;
 }
 
 /** This user's cache: {keys, rows, lastSync}. Caches from before encryption are ignored. */
@@ -1330,7 +1347,7 @@ function shownExpenses() {
     const [a, b] = monthWeeks(period.value)[v.week] || [1, 31];
     list = list.filter((e) => { const d = Number(e.date.slice(8)); return d >= a && d <= b; });
   }
-  if (v.category !== 'All') list = list.filter((e) => e.category === v.category);
+  if (v.category !== 'All') list = list.filter((e) => resolveCat(e.category).id === v.category);
   const q = v.searchOn ? v.query.trim().toLowerCase() : '';
   if (q) list = list.filter((e) => (e.note || '').toLowerCase().includes(q) || catLabel(e.category).toLowerCase().includes(q));
   return list;
@@ -1405,7 +1422,7 @@ function renderHome(options = {}) {
 
   // The total and the share bar follow the period (and category filter),
   // not the search, so the numbers don't jump while typing.
-  const totalList = v.category === 'All' ? inPeriodList : inPeriodList.filter((e) => e.category === v.category);
+  const totalList = v.category === 'All' ? inPeriodList : inPeriodList.filter((e) => resolveCat(e.category).id === v.category);
   const total = sumAmounts(totalList);
   const number = amountNumber(total);
   const totalBlock = h('div', { class: 'total' },
@@ -1413,17 +1430,17 @@ function renderHome(options = {}) {
     h('span', { class: 'amt' }, h('span', { class: 'cur' }, state.currency),
       h('span', { class: 'num', style: 'font-size:' + totalSize(number, 52) }, number)));
 
-  const shares = CATEGORIES
-    .map((name) => ({ name, amount: sumAmounts(totalList.filter((e) => e.category === name)) }))
-    .filter((s) => s.amount > 0)
-    .sort((a, b) => b.amount - a.amount);
+  // In the user's category order (they can reorder them in Settings).
+  const shares = state.categories
+    .map((cat) => ({ cat, amount: sumAmounts(totalList.filter((e) => resolveCat(e.category).id === cat.id)) }))
+    .filter((s) => s.amount > 0);
   // The bar always shows: an empty track until something is spent.
   const shareBlock = h('div', { class: 'spend' },
     h('div', { class: 'spend-split', 'aria-hidden': 'true' }, h('div', { class: 'bars' },
-      shares.length ? shares.map((s) => h('span', { 'data-cat': s.name, style: 'flex:' + s.amount + ' 1 0px' }))
+      shares.length ? shares.map((s) => h('span', { 'data-cat': s.cat.id, style: catVars(s.cat) + ';flex:' + s.amount + ' 1 0px' }))
         : h('span', { class: 'empty' }))),
     shares.length ? h('ul', { class: 'legend', 'aria-label': 'Spending by category' },
-      shares.map((s) => h('li', { 'data-cat': s.name }, h('span', { class: 'sw', 'aria-hidden': 'true' }), catLabel(s.name),
+      shares.map((s) => h('li', { 'data-cat': s.cat.id, style: catVars(s.cat) }, h('span', { class: 'sw', 'aria-hidden': 'true' }), s.cat.name,
         ' ', h('span', { class: 'p' }, Math.round((s.amount / total) * 100) + '%'))))
       : h('p', { class: 'legend-empty' }, 'Nothing spent yet. Each category’s share shows here.'));
 
@@ -1672,7 +1689,7 @@ function openFilterSheet(draft) {
     h('div', { class: 'select-card' },
       monthPeriod ? select('Week', f.week, [['all', 'All weeks']].concat(weeks.map(([a, b], i) => [i, ORDINALS[i] + ' Week (' + a + '–' + b + ' ' + mon + ')'])),
         (val) => { f.week = val === 'all' ? 'all' : Number(val); }) : null,
-      select('Category', f.category, [['All', 'All categories']].concat(CATEGORIES.map((c) => [c, catLabel(c)])), (val) => { f.category = val; }),
+      select('Category', f.category, [['All', 'All categories']].concat(state.categories.map((c) => [c.id, c.name])), (val) => { f.category = val; }),
       select('Order', f.sort, SORTS, (val) => { f.sort = val; })),
     h('div', { class: 'sheet-actions wide' },
       h('button', { type: 'button', class: 'btn btn-outline', onclick: () => { Object.assign(f, { week: 'all', category: 'All', sort: 'new', period: currentPeriod('month') }); openFilterSheet(f); } }, 'Reset'),
@@ -1795,14 +1812,8 @@ function calendar(month, selected, firstYear, choose, move) {
 
 /** Wires up the form's fixed parts once. */
 function setUpForm() {
-  const grid = $('category-grid');
-  CATEGORIES.forEach((name, i) => {
-    grid.append(h('button', {
-      type: 'button', class: 'cat-opt' + (i === CATEGORIES.length - 1 ? ' wide' : ''), 'data-cat': name, 'data-value': name,
-      'aria-pressed': 'false', onclick: () => selectCategory(name),
-    }, h('span', { class: 'top' }, h('span', { class: 'sw', 'aria-hidden': 'true' }, icon(name, 16, 2.2)), h('span', { class: 'tick', 'aria-hidden': 'true' })),
-    h('span', { class: 'name' }, catLabel(name))));
-  });
+  renderCategoryGrid('');
+  $('category-manage').addEventListener('click', () => openCategoriesSheet());
   $('amount').addEventListener('input', () => setAmountError(false));
   $('date-button').addEventListener('click', openDateSheet);
   $('time-button').addEventListener('click', openTimeSheet);
@@ -1856,7 +1867,7 @@ function fillForm(values) {
   $('amount').value = values.amount;
   $('note').value = values.note || '';
   $('amount-cur').textContent = state.currency;
-  selectCategory(values.category);
+  renderCategoryGrid(values.category ? resolveCat(values.category).id : '');
   setAmountError(false);
   $('form-banner').hidden = true;
   $('photo-input').value = '';
@@ -1867,15 +1878,16 @@ function fillForm(values) {
 
 /** Chooses a category (or none): the option gets a tick and the amount card its colour. */
 function selectCategory(name) {
-  for (const option of $('category-grid').children) {
+  for (const option of $('category-grid').querySelectorAll('.cat-opt')) {
     const on = option.dataset.value === name;
     option.setAttribute('aria-pressed', String(on));
     setChildren(option.querySelector('.tick'), on ? icon('check', 18, 3.2) : null);
   }
+  const cat = name ? findCat(name) : null;
   const card = $('amount-card');
-  card.classList.toggle('has-cat', Boolean(name));
-  if (name) card.dataset.cat = name; else delete card.dataset.cat;
-  $('amount-cat').textContent = name ? catLabel(name) : '';
+  card.classList.toggle('has-cat', Boolean(cat));
+  if (cat) { card.dataset.cat = cat.id; card.setAttribute('style', catVars(cat)); } else { delete card.dataset.cat; card.removeAttribute('style'); }
+  $('amount-cat').textContent = cat ? cat.name : '';
 }
 
 /** The category chosen, or '' for none. */
@@ -1941,7 +1953,7 @@ function readForm() {
     return null;
   }
   const note = $('note').value.replace(/[\u0000-\u001F\u007F]/g, ' ').trim().slice(0, MAX_NOTE_LENGTH);
-  return { amount, category: formCategory() || 'Other', date: f.date, time: f.time, note };
+  return { amount, category: formCategory() || catchAllCat().id, date: f.date, time: f.time, note };
 }
 
 /** Shows a red message near the Save button. */
@@ -2027,7 +2039,7 @@ function editChanges() {
   const note = $('note').value.trim();
   const changes = [];
   if (amount !== original.amount) changes.push('Amount');
-  if ((formCategory() || 'Other') !== original.category) changes.push('Category');
+  if ((formCategory() || catchAllCat().id) !== resolveCat(original.category).id) changes.push('Category');
   if (f.date !== original.date || f.time !== (original.time || '')) changes.push('Date');
   if (note !== (original.note || '')) changes.push('Note');
   if (f.photo.state !== 'keep') changes.push('Photo');
@@ -2279,7 +2291,7 @@ function showPhoto(src) {
 function viewFormPhoto() {
   const src = $('photo-thumb').getAttribute('src');
   if (!src) return;
-  openViewer(src, { category: formCategory() || 'Other', amount: readAmount() || 0, date: state.form.date });
+  openViewer(src, { category: formCategory() || catchAllCat().id, amount: readAmount() || 0, date: state.form.date });
 }
 
 /** Opens a saved expense's receipt (from its details). */
@@ -2421,6 +2433,7 @@ function renderSettings() {
         }, label)))),
     h('h2', { class: 'section-label' }, 'General'),
     h('div', { class: 'set-card' },
+      setRow('Categories', 'Add, edit and reorder.', () => openCategoriesSheet(), String(state.categories.length), { popup: true }),
       setRow('Currency', 'Symbol shown before every amount.', openCurrencySheet, state.currency, { popup: true }),
       setRow('Download Statement', 'A PDF of one month’s expenses.', () => openStatementSheet(currentMonth()), null, { popup: true })),
     h('h2', { class: 'section-label' }, 'Privacy'),
@@ -2518,7 +2531,7 @@ function openForgetDeviceSheet() {
 
 /** Locks the app now: forgets the key in memory; expenses wait, encrypted, until unlocked. */
 function lockApp() {
-  state.storedRows = state.expenses.filter((e) => e.data && !e.legacy).map(toStoredRow);
+  state.storedRows = storedRowsNow();
   state.expenses = [];
   state.vault = null;
   state.receiptCache.clear();
@@ -2676,6 +2689,7 @@ async function downloadStatement(month, entries) {
       currency: state.currency,
       currencyName: (CURRENCIES.find(([s]) => s === state.currency) || CURRENCIES[0])[1],
       entries: entries.slice().sort(oldestFirst).map((e) => ({ ...e, category: catLabel(e.category) })),
+      categories: state.categories.map((c) => ({ name: c.name, colour: catColour(c).bar })),
       generatedAt: new Date(),
     }, resources);
   } catch (err) {
@@ -2724,11 +2738,24 @@ function showToast(message, options = {}) {
     options.undo ? h('button', { type: 'button', class: 'undo', onclick: options.undo }, 'Undo') : null,
     h('button', { type: 'button', class: 'x', 'aria-label': 'Dismiss', onclick: hideToast }, icon('close', 18, 2.4)));
   toast.hidden = false;
+  placeToast();
   // Every message closes by itself: plain ones after 3 seconds; ones with
   // Undo, and errors, after 6 so there's time to read or tap. (Closing a
   // "deleted" message is what sends the delete.)
   const mine = state.toast;
   mine.timer = setTimeout(() => { if (state.toast === mine) hideToast(); }, options.undo || options.isError ? 6000 : 3000);
+}
+
+/**
+ * An open pop-up makes the rest of the page inert (no taps, and screen
+ * readers skip it), so while one is open the message moves inside it, and
+ * back out when it closes.
+ */
+function placeToast() {
+  const toast = $('toast');
+  const sheet = $('sheet');
+  const home = sheet.open ? sheet : $('app-screen');
+  if (toast.parentNode !== home) home.append(toast);
 }
 
 /** Closes the message (and runs its onClose, e.g. sends a waiting delete). */
@@ -2740,16 +2767,27 @@ function hideToast() {
   if (current && current.onClose) current.onClose();
 }
 
-/** A round × button that closes the sheet. */
+/** A round × button that closes the sheet (or steps back, see sheetStepBack). */
 function closeButton() {
-  return h('button', { type: 'button', class: 'round-btn small', 'aria-label': 'Close', onclick: closeSheet }, icon('close', 18, 2.4));
+  return h('button', { type: 'button', class: 'round-btn small', 'aria-label': 'Close', onclick: sheetStepBack }, icon('close', 18, 2.4));
+}
+
+/**
+ * ×, Escape, a tap outside and the phone's Back: a pop-up opened from
+ * another one (e.g. Edit Category from Categories) goes back to it;
+ * otherwise it closes.
+ */
+function sheetStepBack() {
+  const back = state.sheetBack;
+  if (back && $('sheet').open) back();
+  else closeSheet();
 }
 
 /** A sheet's title (with an optional line under it), and back / close buttons. */
 function sheetHead(title, sub, options = {}) {
   return h('div', { class: 'sheet-head' },
     h('div', { class: 't' },
-      options.back ? h('button', { type: 'button', class: 'round-btn small', 'aria-label': 'Back', onclick: options.back, style: 'margin:-6px 0' }, icon('back', 18, 2.4)) : null,
+      options.back ? h('button', { type: 'button', class: 'round-btn small', 'aria-label': options.backLabel || 'Back', onclick: options.back, style: 'margin:-6px 0' }, icon('back', 18, 2.4)) : null,
       h('div', null, h('h2', { class: 'sheet-title', id: 'sheet-title', style: 'display:flex;align-items:center;gap:8px' }, title),
         sub ? h('p', { class: 'sheet-sub' }, sub) : null)),
     options.noClose ? null : closeButton());
@@ -2762,9 +2800,12 @@ function sheetHead(title, sub, options = {}) {
  */
 function fillSheet(opts, ...children) {
   const sheet = $('sheet');
+  const toast = $('toast');
+  state.sheetBack = opts.back || null;
   sheet.classList.toggle('is-dialog', opts.kind === 'dialog');
   if (opts.role) sheet.setAttribute('role', opts.role); else sheet.removeAttribute('role');
   setChildren(sheet, h('div', { class: 'sheet-grip', 'aria-hidden': 'true' }), h('div', { class: 'sheet-body' }, children));
+  if (toast.parentNode === null) sheet.append(toast); // it was showing in here: keep it
 }
 
 /**
@@ -2774,13 +2815,19 @@ function fillSheet(opts, ...children) {
 function openSheet() {
   const sheet = $('sheet');
   if (!sheet.open) sheet.showModal();
+  placeToast();
   syncBackGuard();
   if (!sheet.dataset.wired) {
     sheet.dataset.wired = 'yes';
     sheet.addEventListener('click', (event) => {
       const box = sheet.getBoundingClientRect();
       const outside = event.clientX < box.left || event.clientX > box.right || event.clientY < box.top || event.clientY > box.bottom;
-      if (event.target === sheet && outside) closeSheet();
+      if (event.target === sheet && outside) sheetStepBack();
+    });
+    sheet.addEventListener('cancel', (event) => {
+      if (!state.sheetBack) return; // Escape closes it as usual
+      event.preventDefault();
+      sheetStepBack();
     });
   }
 }
@@ -2822,7 +2869,7 @@ function syncBackGuard() {
 /** One step back toward Home. */
 function goBackOneStep() {
   if ($('receipt-viewer').open) $('receipt-viewer').close();
-  else if ($('sheet').open) closeSheet();
+  else if ($('sheet').open) sheetStepBack();
   else if (state.screen === 'form') formBack();
   else if (state.selecting) stopSelecting();
   else if (state.screen !== 'home') showScreen('home');

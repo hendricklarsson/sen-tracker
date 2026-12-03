@@ -6,7 +6,7 @@ and see it by day, month and year. Running cost: RM0.
 **Live:** https://sen.strahl.workers.dev (hosted on Cloudflare Workers; every push to `main` deploys).
 
 **Encrypted on your phone.** Each entry's amount, category, date, time and note,
-and every receipt photo, are encrypted in the browser (Web Crypto: AES-GCM, with
+every receipt photo, and the user's own list of categories, are encrypted in the browser (Web Crypto: AES-GCM, with
 the key locked by a passphrase via PBKDF2, plus a recovery code) before they are
 sent. The backend, a Google Sheet and a Drive folder run by Apps Script, only
 ever stores the scrambled result, so the developer can't read anyone's entries.
@@ -22,6 +22,7 @@ ever stores the scrambled result, so the developer can't read anyone's entries.
 | `index.html` | The page: sign-in, then Home (the month and every expense), Add/Edit and Settings |
 | `style.css` | The look (Sen Basic v6: light and dark themes) |
 | `app.js` | The logic: sign-in, talking to the script, saving entries, drawing every screen |
+| `categories.js` | The user's own categories: add, edit, delete and reorder (up to 15), the 15 colours and the 118-icon library, saved encrypted in a row of its own |
 | `crypto.js` | The encryption: the data key, the key box (passphrase + recovery code), entries and photos |
 | `passphrase.js` | The screens around encryption: create passphrase, recovery code, unlock, recover, start fresh |
 | `statement.js` | Makes the monthly PDF statement by hand, with no library (tagged for screen readers) |
@@ -31,6 +32,7 @@ ever stores the scrambled result, so the developer can't read anyone's entries.
 | `wrangler.jsonc`, `.assetsignore` | Cloudflare hosting: serve the files as they are, minus the ones that aren't part of the site |
 | `privacy.html` | The privacy policy (Google requires it before publishing sign-in) |
 | `fonts/` | Geist (SIL Open Font License, see `fonts/OFL.txt`) |
+| `LUCIDE-LICENSE.txt` | The category icons are from [Lucide](https://lucide.dev) (ISC License) |
 | `icons/` | App icons: 192px, 512px, a "maskable" 512px for Android, and 180px for iPhone |
 
 ## Run it locally

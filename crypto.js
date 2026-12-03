@@ -274,6 +274,20 @@ const SenVault = (() => {
     return { date: fields.d, time: fields.t || '', amount: fields.a, category: fields.c, note: fields.n || '' };
   }
 
+  /**
+   * Scrambles the user's own settings (their category list) for a row of
+   * its own in the Sheet. Same key, a different label, so it can never be
+   * mistaken for an entry.
+   */
+  async function encryptSettings(key, id, value) {
+    return toBase64(await seal(key, enc.encode(JSON.stringify(value)), 'sen:settings:' + id));
+  }
+
+  /** Unscrambles settings saved by encryptSettings. */
+  async function decryptSettings(key, id, data) {
+    return JSON.parse(dec.decode(await open(key, fromBase64(data), 'sen:settings:' + id)));
+  }
+
   /** Scrambles a photo (base64 JPEG) for upload. Returns base64. */
   async function encryptPhoto(key, id, jpegBase64) {
     return toBase64(await seal(key, fromBase64(jpegBase64), 'sen:photo:' + id));
@@ -348,7 +362,7 @@ const SenVault = (() => {
     MIN_PASSPHRASE, CODE_LENGTH, WrongSecretError,
     create, buildBox, withNewPassphrase, withNewCode, openWithPassphrase, openWithCode, boxKeyId,
     makeRecoveryCode, cleanCode, looksLikeCode, codeGroups, strength,
-    encryptEntry, decryptEntry, encryptPhoto, decryptPhoto, importDataKey,
+    encryptEntry, decryptEntry, encryptSettings, decryptSettings, encryptPhoto, decryptPhoto, importDataKey,
     remember, recall, forget,
   };
 })();

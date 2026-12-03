@@ -86,15 +86,10 @@
   }
 }
 
-/* Categories: --tile (soft background), --tink (icon and text on it),
-   --bar (the strong colour in the spending bar) and --dk (dark-mode tile). */
-[data-cat="Food"]          { --tile: #ffe1cf; --tink: #9a3a00; --bar: #ff8a3d; --dk: #c2692e; }
-[data-cat="Transport"]     { --tile: #d6ecfb; --tink: #0b5a8a; --bar: #2f95dc; --dk: #2b89ca; }
-[data-cat="Bills"]         { --tile: #e6e0ff; --tink: #4b3aa0; --bar: #6c5ce7; --dk: #6c5ce7; }
-[data-cat="Shopping"]      { --tile: #ffdcec; --tink: #9a1a5c; --bar: #f0509a; --dk: #d8488b; }
-[data-cat="Health"]        { --tile: #dcf5e4; --tink: #17602f; --bar: #2fb164; --dk: #289856; }
-[data-cat="Entertainment"] { --tile: #fff1bf; --tink: #7a5600; --bar: #f2b705; --dk: #a98004; }
-[data-cat="Other"]         { --tile: #e9eaef; --tink: #3d404a; --bar: #8d919d; --dk: #7f828d; }
+/* Categories: each element in a category's colour gets these from
+   categories.js (catVars), from the colour the user chose: --tile (soft
+   background), --tink (icon and text on it), --bar (the strong colour in the
+   spending bar) and --dk (dark-mode tile). */
 /* In dark mode a list tile is the strong colour with the light colour on it. */
 :root[data-theme="dark"] .tile[data-cat], :root[data-theme="dark"] .cat-opt:not([aria-pressed="true"]) .sw { background: var(--dk); color: var(--tile); }
 @media (prefers-color-scheme: dark) {
@@ -634,13 +629,17 @@ button.row:active { opacity: 0.7; }
 .amount-input:focus { outline: none; }
 .amount-input::placeholder { color: inherit; opacity: 0.55; }
 #amount-error { margin: 10px 12px 0; }
-.cat-label { padding: 16px 24px 10px; font-size: 15px; font-weight: 600; }
+.cat-head { display: flex; align-items: center; justify-content: space-between; padding: 6px 16px 0 24px; }
+.cat-label { padding: 10px 0; font-size: 15px; font-weight: 600; }
+.cat-head .link { padding: 0 8px; }
 .cat-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; padding: 0 12px; }
-.cat-opt { height: 72px; border: none; border-radius: 22px; padding: 10px 12px; background: var(--card); box-shadow: var(--card-sh); color: var(--ink); display: flex; flex-direction: column; justify-content: space-between; align-items: flex-start; text-align: left; }
-.cat-opt.wide { grid-column: span 2; }
+.cat-opt { min-height: 80px; gap: 6px; border: none; border-radius: 22px; padding: 10px 12px; background: var(--card); box-shadow: var(--card-sh); color: var(--ink); display: flex; flex-direction: column; justify-content: space-between; align-items: flex-start; text-align: left; }
+/* ＋ New Category: the last tile. */
+.cat-new { min-height: 80px; border: 1.5px dashed var(--field); border-radius: 22px; background: none; color: var(--ink); display: grid; place-items: center; }
 .cat-opt .top { display: flex; width: 100%; justify-content: space-between; align-items: center; }
 .cat-opt .sw { width: 26px; height: 26px; border-radius: 9px; background: var(--tile); color: var(--tink); display: grid; place-items: center; }
-.cat-opt .name { font-size: 14px; font-weight: 600; white-space: nowrap; }
+/* Long names wrap (never "…"); the tile grows to fit. */
+.cat-opt .name { width: 100%; font-size: 13px; line-height: 1.2; font-weight: 600; overflow-wrap: anywhere; hyphens: auto; }
 @media (max-width: 359px) { .cat-grid { gap: 6px; } .cat-opt { padding: 10px 8px; } .cat-opt .name { font-size: 12.5px; } }
 .cat-opt[aria-pressed="true"] { background: var(--tile); color: var(--tink); box-shadow: inset 0 0 0 2px var(--tink); }
 .cat-opt[aria-pressed="true"] .sw { background: var(--tink); color: var(--tile); }
@@ -748,3 +747,46 @@ button.row:active { opacity: 0.7; }
 .page ul { padding-left: 20px; list-style: disc; }
 .page li { margin-bottom: 8px; }
 .page strong { color: var(--ink); }
+
+/* ---------- Categories (categories.js) ---------- */
+
+.head-buttons { display: flex; align-items: center; gap: 8px; flex: none; }
+.pill-btn { min-height: 44px; padding: 0 14px; border: none; border-radius: 22px; background: var(--scr); color: var(--ink); font-size: 15px; font-weight: 600; }
+.pill-btn[aria-pressed="true"] { background: var(--ink); color: var(--scr); }
+
+.cat-list { border-radius: 20px; background: var(--scr); padding: 0 14px; }
+.cat-list > li + li { border-top: 1px solid var(--line); }
+.cat-line { width: 100%; min-height: 60px; display: flex; align-items: center; gap: 12px; padding: 8px 0; border: none; background: none; color: var(--ink); text-align: left; }
+div.cat-line { gap: 8px; }
+button.cat-line:active { opacity: 0.7; }
+.cat-line .tile { margin-right: 4px; }
+.cat-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.cat-text .n { font-size: 15px; font-weight: 600; overflow-wrap: anywhere; }
+.cat-text .s { font-size: 14px; font-weight: 500; color: var(--sub); }
+.move-btn { flex: none; width: 44px; height: 44px; border: none; border-radius: 22px; background: var(--card); color: var(--ink); display: grid; place-items: center; }
+.move-btn:disabled { color: var(--line2); }
+
+.cat-preview { display: flex; align-items: center; gap: 12px; padding: 12px 14px; border-radius: 20px; background: var(--scr); }
+.cat-preview .amt { font-size: 16px; font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.cat-preview .cat-text .s { font-weight: 400; }
+.field-row { display: flex; align-items: center; justify-content: space-between; }
+.icon-grid { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 8px; }
+.icon-opt { height: 48px; border: none; border-radius: 14px; background: var(--scr); color: var(--ink); display: grid; place-items: center; }
+.icon-opt[aria-pressed="true"] { background: var(--ink); color: var(--scr); }
+/* 15 colours, 8 a row. The chosen one shows a tick only (no ring). */
+.swatches { display: grid; grid-template-columns: repeat(8, minmax(0, 1fr)); gap: 6px; justify-items: center; }
+.swatch { width: 38px; height: 38px; border: none; border-radius: 19px; display: grid; place-items: center; }
+@media (max-width: 359px) { .swatches { gap: 4px; } .swatch { width: 30px; height: 30px; } .icon-grid { gap: 6px; } }
+.confirm-panel { display: flex; flex-direction: column; gap: 10px; padding: 14px; border-radius: 20px; background: var(--scr); }
+.confirm-panel p { font-size: 15px; line-height: 1.45; font-weight: 500; }
+.btn-text-danger { height: 48px; border: none; background: none; color: var(--err); font-size: 15px; font-weight: 600; }
+.cat-note { font-size: 14px; line-height: 1.45; color: var(--sub); text-align: center; }
+.input-icon { position: absolute; left: 14px; top: 16px; color: var(--sub); pointer-events: none; }
+.input.with-icon { padding-left: 44px; }
+.input.with-icon:focus { padding-left: 43.5px; }
+.input.with-icon::-webkit-search-cancel-button { appearance: none; display: none; }
+.icon-groups { display: flex; flex-direction: column; gap: 14px; }
+.icon-group { display: flex; flex-direction: column; gap: 8px; }
+.icon-group h3 { font-size: 14px; font-weight: 600; color: var(--sub); }
+.sheet #cat-name { height: 56px; border-radius: 16px; }
+#cat-name::placeholder, #icon-search::placeholder { letter-spacing: normal; font-weight: 500; }

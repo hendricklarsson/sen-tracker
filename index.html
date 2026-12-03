@@ -29,6 +29,7 @@
   <script src="crypto.js" defer></script>
   <script src="statement.js" defer></script>
   <script src="app.js" defer></script>
+  <script src="categories.js" defer></script>
   <script src="passphrase.js" defer></script>
 </head>
 <body>
@@ -99,8 +100,11 @@
           </div>
           <p id="amount-error" class="note-box" role="alert" hidden><span data-icon="alert"></span><span id="amount-error-text" class="text">Enter an amount to save this expense.</span></p>
 
-          <p id="category-label" class="cat-label">Category</p>
-          <!-- Category options, built by app.js from CATEGORIES. -->
+          <div class="cat-head">
+            <p id="category-label" class="cat-label">Category</p>
+            <button id="category-manage" type="button" class="link ink" aria-haspopup="dialog">Manage</button>
+          </div>
+          <!-- The user's categories, then ＋ (categories.js, renderCategoryGrid). -->
           <div id="category-grid" class="cat-grid" role="group" aria-labelledby="category-label"></div>
 
           <div class="details">
@@ -165,6 +169,7 @@
     </div>
 
     <!-- Short messages, e.g. "2 expenses deleted · Undo". -->
+    <!-- While a pop-up is open, this moves into it (placeToast in app.js). -->
     <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
   </div>
 
