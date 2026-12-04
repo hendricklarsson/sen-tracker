@@ -7,10 +7,11 @@
  * web app with "Execute as: Me" and "Who has access: Anyone".
  *
  * HOW A REQUEST WORKS
- *   1. The app sends a POST whose body is JSON text: {action, idToken, ...}.
+ *   1. The app sends a POST whose body is JSON text: {action, idToken, ...}
+ *      or, once signed in, {action, session, ...} (see "Staying signed in").
  *      (Content-Type is text/plain so the browser skips the CORS "preflight"
  *      check, which Apps Script cannot answer.)
- *   2. doPost() checks the Google ID token, which tells us who the user is.
+ *   2. doPost() checks the Google ID token (or session key): who the user is.
  *   3. Only then does it run the action, and every action only touches rows
  *      whose email column matches the signed-in user.
  *   4. The answer is always JSON: {ok: true, ...} or {ok: false, code, error}.
@@ -41,6 +42,8 @@
  *   SPREADSHEET_ID — written by setup().
  *   FOLDER_ID      — written by setup() (the "Sen Tracker Receipts" folder).
  *   usage:...      — written automatically: today's counts for the daily limits.
+ *   session:...    — written automatically: one per signed-in phone (see
+ *                    "Staying signed in" below). Deleting them signs everyone out.
  */
 
 // ---------------------------------------------------------------------------
@@ -86,6 +89,11 @@ const MAX_ADDS_PER_USER_PER_DAY = 200;
 const MAX_RECEIPTS_PER_USER_PER_DAY = 50;
 const MAX_ADDS_ALL_USERS_PER_DAY = 5000;
 const MAX_RECEIPTS_ALL_USERS_PER_DAY = 1000; // at most ~2 GB a day, usually ~150 MB
+
+// Staying signed in: a phone that signed in with Google gets its own session
+// key and keeps it until it signs out, or until it goes this long unused.
+const SESSION_IDLE_DAYS = 365;
+const MAX_SESSIONS_PER_USER = 10;           // the oldest is dropped beyond this
 
 // ---------------------------------------------------------------------------
 // One-time setup (run by hand from the editor)
@@ -170,7 +178,9 @@ function doPost(e) {
   let result;
   try {
     const request = parseRequest_(e);
-    const email = verifyIdToken_(request.idToken);
+    const email = typeof request.session === 'string'
+      ? checkSession_(request.session)
+      : verifyIdToken_(request.idToken);
     // Anyone may always delete their own data, even after losing access.
     if (request.action !== 'deleteMyData') checkAllowed_(email);
     result = handleAction_(request, email);
@@ -198,6 +208,8 @@ function handleAction_(request, email) {
     case 'deleteMany':   return deleteManyExpenses_(request.ids, email);
     case 'getReceipt':   return getReceipt_(request.id, email);
     case 'deleteMyData': return deleteMyData_(email);
+    case 'startSession': return { session: startSession_(email) };
+    case 'endSession':   return endSession_(request.session);
     default:
       throw new ApiError('BAD_REQUEST', 'Unknown action: ' + String(request.action));
   }
@@ -332,6 +344,73 @@ function checkAllowed_(email) {
   if (allowed.indexOf(email) === -1) {
     throw new ApiError('FORBIDDEN', 'This app is invite-only for now. Ask the developer for access.');
   }
+}
+
+// ---------------------------------------------------------------------------
+// Staying signed in
+// ---------------------------------------------------------------------------
+//
+// Google's sign-in token lasts only an hour, which would mean signing in
+// again almost every time the app opens. So once a phone has signed in with
+// Google, it asks for a session key ("startSession"): a long random string
+// the phone keeps and sends instead of the Google token. Only its SHA-256
+// hash is stored here (script property "session:<hash>"), so the stored
+// value can't be used to sign in. Signing out ("endSession") deletes it, as
+// does Delete My Data for all of that user's phones.
+
+/** Makes a new session key for this user and returns it. */
+function startSession_(email) {
+  const key = (Utilities.getUuid() + Utilities.getUuid()).replace(/-/g, '');
+  const props = PropertiesService.getScriptProperties();
+  const mine = userSessions_(email, props.getProperties());
+  // Too many phones (or old sign-ins never signed out): drop the oldest.
+  mine.sort(function (a, b) { return a.t - b.t; });
+  mine.slice(0, Math.max(0, mine.length - MAX_SESSIONS_PER_USER + 1))
+    .forEach(function (s) { props.deleteProperty(s.name); });
+  props.setProperty('session:' + sha256_(key), JSON.stringify({ e: email, t: Date.now() }));
+  return key;
+}
+
+/** Returns the email a session key belongs to, or throws AUTH. */
+function checkSession_(key) {
+  if (key.length < 40 || key.length > 200) throw new ApiError('AUTH', 'Please sign in.');
+  const props = PropertiesService.getScriptProperties();
+  const name = 'session:' + sha256_(key);
+  let saved = null;
+  try { saved = JSON.parse(props.getProperty(name)); } catch (err) { /* treated as missing */ }
+  const now = Date.now();
+  if (!saved || !saved.e || now - saved.t > SESSION_IDLE_DAYS * 86400000) {
+    if (saved) props.deleteProperty(name);
+    throw new ApiError('AUTH', 'Your sign-in has expired. Please sign in again.');
+  }
+  // Note the day it was last used (at most one write a day).
+  if (now - saved.t > 86400000) props.setProperty(name, JSON.stringify({ e: saved.e, t: now }));
+  return saved.e;
+}
+
+/** action "endSession": forgets the session key the request was sent with. */
+function endSession_(key) {
+  if (typeof key === 'string') PropertiesService.getScriptProperties().deleteProperty('session:' + sha256_(key));
+  return {};
+}
+
+/** This user's sessions as [{name, t}], from all script properties. */
+function userSessions_(email, all) {
+  const list = [];
+  Object.keys(all).forEach(function (name) {
+    if (name.indexOf('session:') !== 0) return;
+    try {
+      const saved = JSON.parse(all[name]);
+      if (saved.e === email) list.push({ name: name, t: Number(saved.t) || 0 });
+    } catch (err) { /* skip a damaged entry */ }
+  });
+  return list;
+}
+
+/** Signs this user out on every phone. */
+function endAllSessions_(email) {
+  const props = PropertiesService.getScriptProperties();
+  userSessions_(email, props.getProperties()).forEach(function (s) { props.deleteProperty(s.name); });
 }
 
 /** Returns the SHA-256 hash of a string as base64 (a short, safe cache key). */
@@ -630,6 +709,7 @@ function getReceipt_(id, email) {
 function deleteMyData_(email) {
   const removed = removeRows_(function (row) { return isOwner_(row, email); });
   deleteKeyBox_(email);
+  endAllSessions_(email);
   return { deletedRows: removed.rows, deletedReceipts: trashFiles_(removed.fileIds) };
 }
 

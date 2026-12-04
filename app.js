@@ -3,7 +3,7 @@
 // Big picture:
 //   1. Google Sign-In gives us an "ID token" (a signed text that says who the
 //      user is). We keep it and send it with every request.
-//   2. callApi() POSTs {action, idToken, ...} to the Apps Script URL. In demo
+//   2. callApi() POSTs {action, session or idToken, ...} to the Apps Script URL. In demo
 //      mode it answers from sample data in memory instead (demoApi).
 //   3. Entries are encrypted on this phone (crypto.js) before they're sent,
 //      so the server only stores scrambled text. After signing in, the user
@@ -57,6 +57,7 @@ const CURRENCIES = [['RM', 'Malaysian Ringgit'], ['S$', 'Singapore Dollar'], ['U
 // Everything the app currently knows, in one place.
 const state = {
   idToken: null,        // the raw Google ID token, sent to the script
+  session: null,        // the script's long-lived session key: kept until sign-out
   user: null,           // {email, name, exp} read from the token, for display only
   demo: false,          // true in demo mode: sample data in memory, nothing saved
   demoStore: null,      // demo mode's pretend server: {rows, photos}
@@ -98,6 +99,7 @@ const state = {
   theme: 'light',       // Settings → Theme
   currency: 'RM',       // Settings → Currency
 
+  sessionStarting: null, // the startSession request while it is on its way
   refreshTimer: null,   // renews the sign-in shortly before it expires
   expiryTimer: null,    // asks the user to sign in again if renewing didn't work
   toast: null,          // the message showing now: {onClose}
@@ -333,7 +335,7 @@ function start() {
   // any delete that was waiting for its Undo message to close.
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'hidden') commitPendingDelete();
-    if (document.visibilityState === 'visible' && state.idToken && !state.demo) scheduleSessionTimers();
+    if (document.visibilityState === 'visible' && state.idToken && !state.demo && !state.session) scheduleSessionTimers();
   });
 
   if (CLIENT_ID.startsWith('PASTE_') || SCRIPT_URL.startsWith('PASTE_')) {
@@ -345,10 +347,12 @@ function start() {
 
   const saved = loadSession();
   if (saved) {
-    state.idToken = saved.idToken;
+    state.idToken = saved.idToken || null;
+    state.session = saved.session || null;
     state.user = saved.user;
     scheduleSessionTimers();
     showApp();
+    if (!state.session) startLongSession();
   } else {
     showSignIn();
   }
@@ -549,6 +553,28 @@ function handleCredential(response) {
   saveSession();
   scheduleSessionTimers();
   if (!isRenewal) showApp();
+  if (!state.session) startLongSession();
+}
+
+/**
+ * Swaps the hour-long Google token for a session key from the script, which
+ * lasts until Sign Out. From then on the app opens signed in every day.
+ * Requests wait for it (state.sessionStarting) so they use the key too.
+ * An older script without this action answers BAD_REQUEST: the app then
+ * just keeps using Google's token, as before.
+ */
+function startLongSession() {
+  if (state.sessionStarting || state.demo || !isSessionValid(state.user)) return;
+  const email = state.user.email;
+  state.sessionStarting = postToScript({ action: 'startSession', idToken: state.idToken })
+    .then((result) => {
+      if (!result.ok || typeof result.session !== 'string' || !state.user || state.user.email !== email) return;
+      state.session = result.session;
+      saveSession();
+      scheduleSessionTimers(); // clears the expiry timers: they no longer apply
+    })
+    .catch(() => { /* offline: tried again next time the app opens */ })
+    .finally(() => { state.sessionStarting = null; });
 }
 
 /**
@@ -567,16 +593,22 @@ function isSessionValid(user) {
   return Boolean(user && user.exp * 1000 - EXPIRY_MARGIN_MS > Date.now());
 }
 
-/** Keeps the sign-in across reloads until it expires. */
+/** True when requests can be sent: a session key, or a Google token still valid. */
+function isSignedIn() {
+  return Boolean(state.session && state.user) || isSessionValid(state.user);
+}
+
+/** Keeps the sign-in across reloads: the session key until sign-out, else the token until it expires. */
 function saveSession() {
-  localStorage.setItem(TOKEN_KEY, JSON.stringify({ idToken: state.idToken, user: state.user }));
+  localStorage.setItem(TOKEN_KEY, JSON.stringify({ idToken: state.idToken, session: state.session, user: state.user }));
 }
 
 /** Returns the saved session if it is still valid, otherwise null. */
 function loadSession() {
   try {
     const saved = JSON.parse(localStorage.getItem(TOKEN_KEY));
-    return saved && isSessionValid(saved.user) ? saved : null;
+    if (!saved || !saved.user) return null;
+    return (typeof saved.session === 'string' && saved.session) || isSessionValid(saved.user) ? saved : null;
   } catch (err) {
     return null;
   }
@@ -590,7 +622,7 @@ function loadSession() {
 function scheduleSessionTimers() {
   clearTimeout(state.refreshTimer);
   clearTimeout(state.expiryTimer);
-  if (!state.user || state.demo) return;
+  if (!state.user || state.demo || state.session) return;
   const msLeft = state.user.exp * 1000 - Date.now();
   if (msLeft <= EXPIRY_MARGIN_MS) {
     handleExpiredSession();
@@ -618,6 +650,7 @@ function handleExpiredSession() {
   clearTimeout(state.refreshTimer);
   clearTimeout(state.expiryTimer);
   state.idToken = null;
+  state.session = null;
   localStorage.removeItem(TOKEN_KEY);
   showSignIn('Your sign-in has expired. Please sign in again. Your entries are safe.', 'warning');
   if (typeof google !== 'undefined' && google.accounts) google.accounts.id.prompt();
@@ -642,6 +675,8 @@ async function signOut() {
 /** Forgets everything about the current user (or the demo) on this device, except a remembered key. */
 function clearUserData() {
   if (state.user && !state.demo) {
+    // Tell the script this phone's session key is finished (best effort).
+    if (state.session) postToScript({ action: 'endSession', session: state.session }, { keepalive: true }).catch(() => {});
     localStorage.removeItem(CACHE_PREFIX + state.user.email);
     localStorage.removeItem(PENDING_DELETE_PREFIX + state.user.email);
     localStorage.removeItem(TOKEN_KEY);
@@ -650,7 +685,7 @@ function clearUserData() {
   clearTimeout(state.refreshTimer);
   clearTimeout(state.expiryTimer);
   Object.assign(state, {
-    idToken: null, user: null, demo: false, demoStore: null, expenses: [], hasLoaded: false, offline: false,
+    idToken: null, session: null, user: null, demo: false, demoStore: null, expenses: [], hasLoaded: false, offline: false,
     lastSync: null, pendingDelete: null, selecting: false, form: null, screen: 'home',
     keys: undefined, vault: null, storedRows: null, legacyRows: null, flow: null,
     view: { week: 'all', category: 'All', sort: 'new', searchOn: false, query: '' },
@@ -682,17 +717,30 @@ function clearUserData() {
  */
 async function callApi(action, data = {}, options = {}) {
   if (state.demo) return demoApi(action, data);
-  if (!isSessionValid(state.user)) {
+  // Wait for a session key on its way, but never more than 10 seconds.
+  if (state.sessionStarting) await Promise.race([state.sessionStarting, new Promise((r) => setTimeout(r, 10000))]);
+  if (!isSignedIn()) {
     handleExpiredSession();
     throw Object.assign(new Error('Please sign in again.'), { code: 'AUTH' });
   }
 
+  const auth = state.session ? { session: state.session } : { idToken: state.idToken };
+  const result = await postToScript({ ...data, action, ...auth }, options);
+  if (!result.ok) {
+    if (result.code === 'AUTH') handleExpiredSession();
+    throw Object.assign(new Error(result.error), { code: result.code, keys: result.keys });
+  }
+  return result;
+}
+
+/** POSTs one JSON body to the script and returns its JSON answer. Throws NETWORK errors. */
+async function postToScript(body, options = {}) {
   let response;
   try {
     response = await fetch(SCRIPT_URL, {
       method: 'POST',
       headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-      body: JSON.stringify({ action, idToken: state.idToken, ...data }),
+      body: JSON.stringify(body),
       keepalive: Boolean(options.keepalive),
     });
   } catch (err) {
@@ -701,13 +749,7 @@ async function callApi(action, data = {}, options = {}) {
   if (!response.ok) {
     throw Object.assign(new Error('The server had a problem (' + response.status + ').'), { code: 'NETWORK' });
   }
-
-  const result = await response.json();
-  if (!result.ok) {
-    if (result.code === 'AUTH') handleExpiredSession();
-    throw Object.assign(new Error(result.error), { code: result.code, keys: result.keys });
-  }
-  return result;
+  return response.json();
 }
 
 // ===========================================================================
